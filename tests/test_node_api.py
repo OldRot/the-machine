@@ -36,6 +36,25 @@ def _request(port, path, data=None):
         return e.code, json.loads(raw) if raw else {}
 
 
+def _request_full(port, path, data=None, headers=None, method=None):
+    """Yanit basliklarini da donduren istek (Origin/CORS testleri icin)."""
+    url = f"http://127.0.0.1:{port}{path}"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    req = urllib.request.Request(url, data=data,
+                                 method=method or ("POST" if data is not None else "GET"))
+    for k, v in (headers or {}).items():
+        req.add_header(k, v)
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    try:
+        with opener.open(req, timeout=15) as r:
+            raw = r.read().decode("utf-8")
+            return r.status, dict(r.headers), (json.loads(raw) if raw else {})
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8")
+        return e.code, dict(e.headers), (json.loads(raw) if raw else {})
+
+
 class ApiBase(unittest.TestCase):
     """Sunucuyu bir kez kaldirir; her testte DB/log gecici dizine tasinir."""
 
@@ -344,6 +363,104 @@ class TestHandlerLockScope(unittest.TestCase):
 
     def test_health_endpoint_releases_lock_before_write(self):
         self.assertTrue(self._lock_free_during_json("/health", node.NODE_LOCK))
+
+
+class TestOriginGuard(ApiBase):
+    """Tarayici kaynakli istekler: yabanci Origin reddedilir, arayuz Origin'i kabul edilir."""
+
+    class FakeProc:
+        calls = []
+
+        def __init__(self, pid):
+            self.pid = pid
+
+        def name(self):
+            return "notepad.exe"
+
+        def terminate(self):
+            type(self).calls.append(self.pid)
+
+    def setUp(self):
+        super().setUp()
+        self.FakeProc.calls = []
+
+    def _action(self, origin):
+        return _request_full(
+            self.port, "/api/action",
+            data=json.dumps({"pid": 4321, "action": "terminate"}).encode(),
+            headers={"Origin": origin})
+
+    def test_foreign_origin_post_rejected(self):
+        with mock.patch.object(node.psutil, "Process", self.FakeProc):
+            code, _h, body = self._action("https://evil.example")
+        self.assertEqual(code, 403)
+        self.assertIn("origin", body["error"])
+        self.assertEqual(self.FakeProc.calls, [])  # eylem calismadi
+
+    def test_console_origin_post_allowed(self):
+        with mock.patch.object(node.psutil, "Process", self.FakeProc):
+            code, h, _body = self._action("http://127.0.0.1:8777")
+        self.assertEqual(code, 200)
+        self.assertEqual(h.get("Access-Control-Allow-Origin"), "http://127.0.0.1:8777")
+        self.assertEqual(self.FakeProc.calls, [4321])
+
+    def test_no_origin_still_allowed(self):
+        # yerel araclar (curl, ses katmani, testler) Origin gondermez
+        with mock.patch.object(node.psutil, "Process", self.FakeProc):
+            code, h, _ = _request_full(
+                self.port, "/api/action",
+                data=json.dumps({"pid": 4321, "action": "terminate"}).encode())
+        self.assertEqual(code, 200)
+        self.assertNotIn("Access-Control-Allow-Origin", h)
+
+    def test_get_foreign_origin_gets_no_cors_header(self):
+        code, h, _ = _request_full(self.port, "/health", headers={"Origin": "https://evil.example"})
+        self.assertEqual(code, 200)
+        self.assertNotIn("Access-Control-Allow-Origin", h)
+
+    def test_options_preflight_console_origin(self):
+        code, h, _ = _request_full(
+            self.port, "/api/action", method="OPTIONS",
+            headers={"Origin": "http://127.0.0.1:8777",
+                     "Access-Control-Request-Method": "POST"})
+        self.assertEqual(code, 204)
+        self.assertEqual(h.get("Access-Control-Allow-Origin"), "http://127.0.0.1:8777")
+        self.assertIn("POST", h.get("Access-Control-Allow-Methods", ""))
+
+    def test_options_foreign_origin_denied(self):
+        code, h, _ = _request_full(self.port, "/api/action", method="OPTIONS",
+                                   headers={"Origin": "https://evil.example"})
+        self.assertEqual(code, 403)
+        self.assertNotIn("Access-Control-Allow-Origin", h)
+
+
+class TestChatHistory(unittest.TestCase):
+    """Sohbet baglami: onceki turlar sonraki istemde yer alir, sinirlidir."""
+
+    def setUp(self):
+        with node.CHAT_LOCK:
+            node.CHAT_HISTORY.clear()
+        self.addCleanup(lambda: node.CHAT_HISTORY.clear())
+
+    def test_previous_turns_included_and_bounded(self):
+        prompts = []
+
+        def fake_gen(prompt, model=None, timeout=90):
+            prompts.append(prompt)
+            return f"yanit{len(prompts)}"
+
+        with mock.patch.object(node, "ollama_generate", fake_gen):
+            node.chat_answer("ilk soru")
+            node.chat_answer("ikinci soru")
+        self.assertIn("ilk soru", prompts[1])
+        self.assertIn("yanit1", prompts[1])
+        with node.CHAT_LOCK:
+            self.assertEqual(len(node.CHAT_HISTORY), 4)
+            node.CHAT_HISTORY[:] = [("user", "x"), ("assistant", "y")] * (node.CHAT_HISTORY_MAX)
+        with mock.patch.object(node, "ollama_generate", fake_gen):
+            node.chat_answer("ucuncu")
+        with node.CHAT_LOCK:
+            self.assertLessEqual(len(node.CHAT_HISTORY), node.CHAT_HISTORY_MAX)
 
 
 class TestSuspendedRegistry(ApiBase):

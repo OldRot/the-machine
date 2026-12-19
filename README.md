@@ -4,7 +4,7 @@
 
 THE MACHINE watches what a desktop machine can legitimately see about **itself**: running processes, listening ports, live connections - scored for anomalies - and speaks its findings through a local TTS voice.
 
-## Current status (v0.3.1)
+## Current status (v0.4.0)
 
 - **Live system telemetry** (`machine_node.py`) - process tree/owners, listening ports, connections, CPU/RAM/disk/uptime, anomaly scoring, SQLite history.
 - **Control surface** - localhost API: `/api/health`, `/api/state`, `/api/action` (suspend/resume/terminate/kill/priority), `/api/audit`, `/api/rules`, `/api/processes`, `/api/log`, `/api/autostart`, `/api/elevate`, `/api/admin_status`, `/api/speak`, `/api/chat`.
@@ -69,3 +69,4 @@ After build copy `rules.json` into `dist\TheMachine\` if needed. Runtime data is
 ## Roadmap
 
 See `ROADMAP.md` for phase status and next steps.
+

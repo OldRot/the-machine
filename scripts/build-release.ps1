@@ -1,21 +1,18 @@
 param(
-  [string]$Python = "py",
-  [string]$PyVer = "-3.15"
+  [string]$Python = "python"
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
-& $Python $PyVer -m py_compile machine_node.py
+& $Python -m py_compile machine_node.py
 if ($LASTEXITCODE -ne 0) { throw "py_compile failed" }
 
 Get-Process TheMachine -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-Remove-Item -Recurse -Force .\build -ErrorAction SilentlyContinue
+Remove-Item -Recurse -Force .\build\TheMachine -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force .\dist\TheMachine -ErrorAction SilentlyContinue
 
-& $Python $PyVer -m PyInstaller --noconfirm --clean --onedir --windowed --name TheMachine `
-  --add-data "frontend;frontend" `
-  machine_app.py
+& $Python -m PyInstaller --noconfirm --clean TheMachine.spec
 if ($LASTEXITCODE -ne 0) { throw "pyinstaller failed" }
 
 foreach ($f in @('rules.json','admin_template.json')) {

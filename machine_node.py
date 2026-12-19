@@ -30,6 +30,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from urllib.parse import parse_qs, urlsplit
@@ -94,7 +95,7 @@ def log_line(msg: str):
         pass
 
 console = Console() if RICH else None
-VERSION = "0.3.1"
+VERSION = "0.4.0"
 START_TS = time.time()
 
 # ---------------------------- utils ----------------------------
@@ -645,14 +646,26 @@ def ask_brain(question, context, model):
     return ollama_generate(prompt, model=model)
 
 CHAT_MODEL = os.environ.get("THEMACHINE_CHAT_MODEL", "llama3.1:latest")
+CHAT_HISTORY = []  # son turlar; surec yeniden baslarsa sifirlanir
+CHAT_LOCK = threading.Lock()
+CHAT_HISTORY_MAX = 8  # mesaj (4 tur)
 
 def chat_answer(text, model=None):
-    """Kullanici metnine Turkce sohbet yaniti (yerel Ollama)."""
+    """Kullanici metnine Turkce sohbet yaniti (yerel Ollama, kisa baglamli)."""
     model = model or CHAT_MODEL
+    with CHAT_LOCK:
+        hist = list(CHAT_HISTORY)
+    ctx = "".join(("KULLANICI" if r == "user" else "MACHINE") + ": " + t + "\n" for r, t in hist)
     prompt = ("Sen MACHINE'sin: kullanicinin kendi bilgisayarinda calisan yerel bir operator asistani. "
               "Kisa, net, samimi Turkce konus. Bilmedigini uydurma. Su an: " + ts() + ".\n\n"
-              "KULLANICI:\n" + str(text) + "\n\nMACHINE:")
-    return ollama_generate(prompt, model=model, timeout=120)
+              + (("ONCEKI KONUSMA:\n" + ctx + "\n") if ctx else "")
+              + "KULLANICI:\n" + str(text) + "\n\nMACHINE:")
+    ans = ollama_generate(prompt, model=model, timeout=120)
+    if ans:
+        with CHAT_LOCK:
+            CHAT_HISTORY.extend([("user", str(text)), ("assistant", ans)])
+            del CHAT_HISTORY[:-CHAT_HISTORY_MAX]
+    return ans
 
 def translate_en(text, model=None):
     """Caramel-2 yalnizca Ingilizce konustugu icin TTS metnini Ingilizceye cevirir."""
@@ -852,7 +865,6 @@ def cmd_watch(args):
 
 # ---------------------------- HTTP API (on yuz koprusu) ----------------------------
 
-import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 NODE_STATE = {"t": None, "summary": None, "top": [], "listeners": [], "events": [], "ready": False, "baseline": True}
@@ -1158,17 +1170,44 @@ def _suspended_list():
             del SUSPENDED[pid]
         return [dict(v) for v in SUSPENDED.values()]
 
+# Tarayici kaynaklari: yalnizca yerel arayuz. CORS '*' yok - herhangi bir web
+# sayfasi node API'yi okuyup yonlendiremesin (CSRF/veri sizintisi).
+ALLOWED_ORIGINS = {"http://127.0.0.1:8777", "http://localhost:8777"}
+
 class NodeHandler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
+    def _cors_origin(self):
+        o = self.headers.get("Origin")
+        return o if o in ALLOWED_ORIGINS else None
+    def _origin_ok(self):
+        """Origin yoksa (curl, ses katmani, testler) serbest; varsa arayuz olmali."""
+        o = self.headers.get("Origin")
+        return o is None or o in ALLOWED_ORIGINS
     def _json(self, obj, code=200):
         body = json.dumps(obj, ensure_ascii=False, default=str).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
-        self.send_header("Access-Control-Allow-Origin", "*")
+        ao = self._cors_origin()
+        if ao:
+            self.send_header("Access-Control-Allow-Origin", ao)
+            self.send_header("Vary", "Origin")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+    def do_OPTIONS(self):
+        ao = self._cors_origin()
+        if not ao:
+            self.send_response(403)
+            self.end_headers()
+            return
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", ao)
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Max-Age", "600")
+        self.send_header("Vary", "Origin")
+        self.end_headers()
     def do_GET(self):
         if self.path.startswith("/health"):
             with NODE_LOCK:
@@ -1236,6 +1275,9 @@ class NodeHandler(BaseHTTPRequestHandler):
         else:
             self._json({"error": "not found"}, 404)
     def do_POST(self):
+        if not self._origin_ok():
+            self._json({"error": "origin reddedildi"}, 403)
+            return
         if self.path.startswith("/api/autostart"):
             try:
                 ln = int(self.headers.get("Content-Length") or 0)

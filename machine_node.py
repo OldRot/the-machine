@@ -74,10 +74,19 @@ else:
     DATA = _DATA_DEFAULT
 DB_PATH = DATA / "machine.db"
 LOG_PATH = DATA / "machine.log"
+LOG_MAX_BYTES = 10 * 1024 * 1024  # asilirsa machine.log.1'e dondur (tek yedek)
 DATA.mkdir(parents=True, exist_ok=True)
 
 def log_line(msg: str):
     try:
+        if LOG_PATH.exists() and LOG_PATH.stat().st_size > LOG_MAX_BYTES:
+            bak = LOG_PATH.with_suffix(LOG_PATH.suffix + ".1")
+            try:
+                if bak.exists():
+                    bak.unlink()
+                LOG_PATH.replace(bak)
+            except Exception:
+                pass
         line = f"[{ts()}] {msg}\n"
         with LOG_PATH.open("a", encoding="utf-8") as f:
             f.write(line)

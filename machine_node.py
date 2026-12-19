@@ -495,7 +495,7 @@ def evaluate_rules(rules, *, events, face_role=None, now_dt=None, recent_events=
                 ok = got.startswith('UNKNOWN')
             else:
                 ok = (got == want)
-        if ok and "event_kind" in when and "proc_name_regex" not in when and "title_regex" not in when and "kind_prefix" not in when:
+        if ok and "event_kind" in when and "proc_name_regex" not in when and "title_regex" not in when and "kind_prefix" not in when and "severity_in" not in when:
             # simple kind count (backward compat)
             kind = str(when["event_kind"])
             matches = [e for e in events if e.get("kind")==kind]
@@ -516,7 +516,7 @@ def evaluate_rules(rules, *, events, face_role=None, now_dt=None, recent_events=
                 matches = wm
             if len(matches) < min_count:
                 ok = False
-        elif ok and ("event_kind" in when or "kind_prefix" in when or "proc_name_regex" in when or "title_regex" in when):
+        elif ok and ("event_kind" in when or "kind_prefix" in when or "proc_name_regex" in when or "title_regex" in when or "severity_in" in when):
             pool = list(events)
             window_s = int(when.get("window_s", 0) or 0)
             if window_s > 0:

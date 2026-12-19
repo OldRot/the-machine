@@ -11,3 +11,4 @@ fix.py
 *.log
 .venv/
 .loop/
+.tts/

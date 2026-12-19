@@ -16,6 +16,7 @@ Kullanim:
 """
 import ctypes
 import struct
+import time
 from ctypes import wintypes
 
 K1_ABI_VERSION = 1
@@ -119,6 +120,40 @@ def decode_batch(buf):
             "source": "k1",
         })
     return out
+
+
+def k1_event_to_node(raw, t=None):
+    """Ham K1 olayini node event semasina cevirir (ETW olaylariyla ayni aile).
+
+    Dondurulen sozluk: t, kind, severity, title, detail, meta, source.
+    """
+    if t is None:
+        t = time.strftime("%Y-%m-%d %H:%M:%S")
+    kind = raw.get("kind") or "k1_unknown"
+    short = kind[3:] if kind.startswith("k1_") else kind
+    image = raw.get("image") or ""
+    pid = raw.get("pid")
+    sev = "info"
+    if kind == "k1_process_create":
+        sev = "low"
+    elif kind == "k1_image_load" and (("\\temp\\" in image.lower()) or ("\\appdata\\" in image.lower())):
+        sev = "medium"
+    detail = "pid=%s ppid=%s tid=%s image=%s base=0x%x size=%s" % (
+        pid, raw.get("ppid"), raw.get("tid"), image,
+        raw.get("image_base") or 0, raw.get("image_size") or 0)
+    return {
+        "t": t,
+        "kind": kind,
+        "severity": sev,
+        "title": "K1 %s %s" % (short, image or pid or "?"),
+        "detail": detail[:260],
+        "meta": {
+            "pid": pid, "ppid": raw.get("ppid"), "tid": raw.get("tid"),
+            "image": image, "image_base": raw.get("image_base"),
+            "image_size": raw.get("image_size"),
+        },
+        "source": "k1",
+    }
 
 
 class K1Client:

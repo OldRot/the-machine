@@ -112,5 +112,40 @@ class TestClientGraceful(unittest.TestCase):
         client.close()  # ikinci kez guvenli
 
 
+class TestNodeEvent(unittest.TestCase):
+    """k1_event_to_node: ETW ile ayni event semasina donusum."""
+
+    def test_process_create(self):
+        ev = k1.k1_event_to_node(
+            {"kind": "k1_process_create", "pid": 42, "ppid": 4, "tid": 0,
+             "image": r"C:\a\b.exe", "image_base": 0, "image_size": 0},
+            t="2026-12-19 08:30:00")
+        self.assertEqual(ev["t"], "2026-12-19 08:30:00")
+        self.assertEqual(ev["kind"], "k1_process_create")
+        self.assertEqual(ev["severity"], "low")
+        self.assertEqual(ev["source"], "k1")
+        self.assertIn("b.exe", ev["title"])
+        self.assertNotIn("k1_k1_", ev["title"])
+        self.assertEqual(ev["meta"]["pid"], 42)
+        self.assertEqual(ev["meta"]["ppid"], 4)
+
+    def test_image_load_temp_medium(self):
+        ev = k1.k1_event_to_node({"kind": "k1_image_load", "pid": 1,
+                                  "image": r"C:\Users\x\AppData\Local\Temp\y.dll"})
+        self.assertEqual(ev["severity"], "medium")
+
+    def test_image_load_normal_info(self):
+        ev = k1.k1_event_to_node({"kind": "k1_image_load", "pid": 1,
+                                  "image": r"C:\Windows\System32\ntdll.dll"})
+        self.assertEqual(ev["severity"], "info")
+        self.assertIn("0x0", ev["detail"])
+
+    def test_thread_kind(self):
+        ev = k1.k1_event_to_node({"kind": "k1_thread_create", "pid": 1, "tid": 2})
+        self.assertEqual(ev["kind"], "k1_thread_create")
+        self.assertEqual(ev["meta"]["tid"], 2)
+        self.assertTrue(ev["t"])  # bos olmayan zaman damgasi
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -39,6 +39,8 @@ from typing import Any
 
 import psutil
 
+import k1_client
+
 try:
     from rich import box
     from rich.align import Align
@@ -874,6 +876,17 @@ def _node_worker(interval):
                         events.extend(main_etw[:50])
                 except Exception:
                     pass
+                # drain K1 kernel events into main stream
+                try:
+                    with K1_LOCK:
+                        k1_batch = list(K1_PENDING)
+                        K1_PENDING.clear()
+                    if k1_batch:
+                        self_pids = _agent_pids()
+                        main_k1 = [e for e in k1_batch if int((e.get("meta") or {}).get("pid") or -1) not in self_pids]
+                        events.extend(main_k1[:50])
+                except Exception:
+                    pass
                 try:
                     with FACE_LOCK:
                         f0 = (FACE_STATE.get("faces") or [None])[0]
@@ -1015,6 +1028,63 @@ def _etw_worker():
         time.sleep(backoff)
         backoff = min(backoff * 2, 30)
 
+# ---------------------------- K1 kernel sensor (KMDF, test) ----------------------------
+
+K1_STATE = {"available": False, "reason": "baslatilmadi", "path": k1_client.K1_USER_PATH, "recent": [], "count": 0, "last_t": None, "dropped": 0}
+K1_LOCK = threading.Lock()
+K1_PENDING = []  # drained by node worker into main event stream
+
+def _k1_worker():
+    """K1 kontrol aygitini acar ve olaylari K1_PENDING'e akitir.
+
+    Surucu yuklu degilse ya da admin yoksa kisa bir nedenle pasif kalir,
+    periyodik olarak yeniden dener; node user-mode telemetriyle devam eder.
+    """
+    backoff = 5
+    while True:
+        client = k1_client.K1Client()
+        try:
+            if not client.open():
+                with K1_LOCK:
+                    K1_STATE.update(available=False, reason=f"k1 aygit yok (surucu yuklu degil / admin degil): winerr={client.last_error}")
+                time.sleep(backoff)
+                backoff = min(backoff * 2, 60)
+                continue
+            backoff = 5
+            with K1_LOCK:
+                K1_STATE.update(available=True, reason="")
+            log_line("k1: sensor acildi")
+            tick = 0
+            while True:
+                events = client.get_events(64)
+                if events:
+                    now_t = ts()
+                    with K1_LOCK:
+                        for raw in events:
+                            ev = k1_client.k1_event_to_node(raw, now_t)
+                            K1_STATE["recent"] = ([ev] + K1_STATE["recent"])[:120]
+                            K1_STATE["count"] += 1
+                            K1_STATE["last_t"] = ev["t"]
+                            if ev["kind"] in ("k1_process_create", "k1_process_exit", "k1_image_load"):
+                                K1_PENDING.append(ev)
+                        if len(K1_PENDING) > 500:
+                            del K1_PENDING[:len(K1_PENDING)-500]
+                tick += 1
+                if tick % 10 == 0:
+                    stats = client.get_stats()
+                    if stats is not None:
+                        with K1_LOCK:
+                            K1_STATE["dropped"] = stats.get("dropped", 0)
+                time.sleep(0.5)
+        except Exception as e:
+            with K1_LOCK:
+                K1_STATE.update(available=False, reason=f"k1 hata: {e}")
+            log_line(f"k1: error {e}")
+        finally:
+            client.close()
+        time.sleep(backoff)
+        backoff = min(backoff * 2, 60)
+
 class NodeHandler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -1035,6 +1105,8 @@ class NodeHandler(BaseHTTPRequestHandler):
                 data = dict(NODE_STATE)
             with ETW_LOCK:
                 data["etw"] = dict(ETW_STATE)
+            with K1_LOCK:
+                data["k1"] = dict(K1_STATE)
             data["admin"] = {"is_admin": is_admin(), "pid": os.getpid(), "exe": sys.executable}
             self._json(data)
         elif self.path.startswith("/api/events"):
@@ -1061,7 +1133,9 @@ class NodeHandler(BaseHTTPRequestHandler):
                 pass
             with ETW_LOCK:
                 etw = {"available": ETW_STATE.get("available"), "reason": ETW_STATE.get("reason"), "count": ETW_STATE.get("count"), "last_t": ETW_STATE.get("last_t"), "session": ETW_STATE.get("session")}
-            self._json({"ok": True, "version": VERSION, "uptime_s": int(time.time()-START_TS), "is_admin": is_admin(), "pid": os.getpid(), "log": str(LOG_PATH), "data": str(DATA), "db": str(DB_PATH), "rules_count": len(load_rules()), "face_available": face_ok, "face_admin_enrolled": face_enrolled, "face_reason": face_reason, "face_poses": face_poses, "etw": etw, "last_action": last, "t": ts()})
+            with K1_LOCK:
+                k1 = {"available": K1_STATE.get("available"), "reason": K1_STATE.get("reason"), "count": K1_STATE.get("count"), "dropped": K1_STATE.get("dropped"), "last_t": K1_STATE.get("last_t")}
+            self._json({"ok": True, "version": VERSION, "uptime_s": int(time.time()-START_TS), "is_admin": is_admin(), "pid": os.getpid(), "log": str(LOG_PATH), "data": str(DATA), "db": str(DB_PATH), "rules_count": len(load_rules()), "face_available": face_ok, "face_admin_enrolled": face_enrolled, "face_reason": face_reason, "face_poses": face_poses, "etw": etw, "k1": k1, "last_action": last, "t": ts()})
         elif self.path.startswith("/api/autostart"):
             self._json(autostart_status())
         elif self.path.startswith("/api/rules"):
@@ -1201,6 +1275,8 @@ def cmd_serve(args):
     face_worker.start()
     etw_worker = threading.Thread(target=_etw_worker, daemon=True)
     etw_worker.start()
+    k1_worker = threading.Thread(target=_k1_worker, daemon=True)
+    k1_worker.start()
     log_line(f"startup v={VERSION} pid={os.getpid()} port={args.port} admin={is_admin()}")
     srv = ThreadingHTTPServer(("127.0.0.1", int(args.port)), NodeHandler)
     print(f"MACHINE NODE API http://127.0.0.1:{args.port} adresinde dinliyor (Ctrl+C ile durdur)")

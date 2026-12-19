@@ -25,7 +25,13 @@ AUDIT_PATH = BASE / "data" / "voice_audit.jsonl"
 AGENT_PIDS_PATH = BASE / "data" / "agent_pids.json"
 
 _TR_MAP = str.maketrans({"İ": "i", "I": "i", "ı": "i", "Ş": "s", "Ğ": "g",
-                         "Ü": "u", "Ö": "o", "Ç": "c"})
+                         "Ü": "u", "Ö": "o", "Ç": "c",
+                         # Kucuk harfler de katlanir: translate().lower()'dan
+                         # ONCE calistigi icin yoksa "aç" -> "a" olur ve
+                         # ornegin onay sozu "onayla" "{arg} aç"a eslesir.
+                         "ş": "s", "ğ": "g", "ü": "u", "ö": "o", "ç": "c",
+                         # Turkce duzeltme isaretleri kelimeyi bolmesin.
+                         "â": "a", "î": "i", "û": "u"})
 
 
 def normalize_tr(text: str) -> str:
@@ -83,7 +89,8 @@ class CommandBook:
         best = None
         for cmd in self.commands:
             for phrase, pkey in zip(cmd["phrases"], cmd["keys"]):
-                if pkey == key:
+                literal = pkey == key
+                if literal:
                     score = 1.0
                 elif key in pkey or pkey in key:
                     score = 0.92
@@ -95,14 +102,23 @@ class CommandBook:
                 arg = None
                 if " arg" in pkey or pkey.startswith("arg "):
                     cand = self._extract_arg(key, pkey)
-                    if cand:
-                        concrete = pkey.replace("arg", cand, 1)
-                        score = difflib.SequenceMatcher(None, key, concrete).ratio()
-                        if key == concrete:
-                            score = 1.0
-                        arg = cand
-                if score >= min_score and (best is None or score > best["score"]):
-                    best = {"cmd": cmd, "phrase": phrase, "score": score, "arg": arg}
+                    if not cand:
+                        # Parametreli kalip arg olmadan eslesmesin; yoksa
+                        # "kapat" gibi eksik cumle arg'siz bir intent uretir.
+                        continue
+                    concrete = pkey.replace("arg", cand, 1)
+                    score = difflib.SequenceMatcher(None, key, concrete).ratio()
+                    if key == concrete:
+                        score = 1.0
+                    arg = cand
+                    literal = False
+                # Esit skorda birebir kalip, {arg} desenine tercih edilir:
+                # "sesi aç" -> unmute (open-app "sesi" degil).
+                if score >= min_score and (best is None or score > best["score"]
+                                           or (score == best["score"] and literal
+                                               and not best["literal"])):
+                    best = {"cmd": cmd, "phrase": phrase, "score": score,
+                            "arg": arg, "literal": literal}
         return best
 
     @staticmethod
@@ -188,7 +204,10 @@ class SelfNoiseRegistry:
             self.save()
 
     def discard(self, pid):
-        self._pids.discard(int(pid))
+        try:
+            self._pids.discard(int(pid))
+        except (TypeError, ValueError):
+            return
         self.save()
 
     def is_mine(self, pid):

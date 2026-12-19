@@ -25,13 +25,19 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from voice_core import AuditWriter, SelfNoiseRegistry, load_config  # noqa: E402
+from voice_core import AuditWriter, SelfNoiseRegistry, load_config, normalize_tr  # noqa: E402
 
 CONFIG = load_config()
 AUDIT = AuditWriter()
 REGISTRY = SelfNoiseRegistry()
 STOP_EVENT = threading.Event()
 PENDING_CONFIRM = {"intent": None, "expires": 0.0}
+
+
+def is_confirm_phrase(text):
+    """Onay sozu mu? Noktalama/buyuk harf farki normalize edilir ('Evet.' olur)."""
+    key = normalize_tr(text if isinstance(text, str) else "")
+    return bool(key) and key in {normalize_tr(p) for p in CONFIG.get("confirm_phrases", [])}
 
 
 # ---------------------------------------------------------------- backends
@@ -86,12 +92,22 @@ class UIABackend:
             return {"ok": False, "detail": "pencere adi bos", "verified": False, "pid": None}
         for w in self._desktop().windows():
             try:
-                if needle.lower() in (w.window_text() or "").lower():
-                    w.set_focus()
-                    # Dogrula: on plan yine ayni pencere mi?
-                    now = self._desktop().window_with_title(w.window_text(), exact=True)
-                    return {"ok": bool(now), "detail": w.window_text(),
-                            "verified": bool(now), "pid": w.process_id()}
+                title = w.window_text() or ""
+                if needle.lower() not in title.lower():
+                    continue
+                w.set_focus()
+                # Dogrula: pencere gercekten on plana geldi mi? (is_active)
+                # Eskiden window_with_title() kullaniliyordu; o API kurulu
+                # pywinauto surumunde yok ve her odak basarisiz gorunuyordu.
+                active = False
+                for _ in range(3):
+                    active = bool(w.is_active())
+                    if active:
+                        break
+                    time.sleep(0.1)
+                return {"ok": active,
+                        "detail": title if active else f"odak dogrulanamadi: {title}",
+                        "verified": active, "pid": w.process_id()}
             except Exception:
                 continue
         return {"ok": False, "detail": f"pencere bulunamadi: {needle}",
@@ -111,8 +127,12 @@ class UIABackend:
         REGISTRY.register(proc.pid)
         time.sleep(1.2)
         r2 = self._focus(needle)
-        return {"ok": r2["ok"], "detail": f"baslatildi pid={proc.pid}",
-                "verified": r2["verified"], "pid": proc.pid}
+        if r2["ok"]:
+            return {**r2, "detail": f"baslatildi pid={proc.pid}: {r2['detail']}"}
+        rc = proc.poll()
+        why = f"surec erken kapandi (cikis={rc})" if rc not in (None, 0) else "pencere bulunamadi"
+        return {"ok": False, "detail": f"baslatildi pid={proc.pid} ama {why}: {needle}",
+                "verified": False, "pid": proc.pid}
 
     def _close(self, needle):
         """Pencereyi bul -> odakla -> WM_CLOSE -> kayboldugunu dogrula."""
@@ -232,16 +252,17 @@ def notify_node_agent(active: bool, seconds: int = 120):
 
 def execute_intent(intent: dict, confirmed_phrase: str = ""):
     """Intent -> eylem. Destructive ise onay penceresi + dogrulama."""
-    action = intent.get("action", {})
-    atype = action.get("type", "")
-    params = action.get("params", {})
+    intent = intent if isinstance(intent, dict) else {}
+    action = intent.get("action") or {}
+    atype = action.get("type") or ""
+    params = action.get("params") or {}
     entry = {"kind": "intent", "command_id": intent.get("command_id"),
              "transcript": intent.get("transcript"),
              "action": atype, "params": params}
 
     if action.get("destructive"):
         phrases = [p.lower() for p in CONFIG.get("confirm_phrases", [])]
-        if confirmed_phrase.lower() not in phrases:
+        if not is_confirm_phrase(confirmed_phrase):
             # Onay bekleyen olarak sakla; voice katmani bir sonraki cumlede
             # 'evet' derse confirmed_phrase ile geri gonderir.
             PENDING_CONFIRM["intent"] = intent
@@ -252,7 +273,11 @@ def execute_intent(intent: dict, confirmed_phrase: str = ""):
                   f"('{'/'.join(phrases)}' de)", flush=True)
             return {"ok": False, "result": "needs_confirm", "action": atype}
 
-    if atype in ("shutdown", "restart"):
+    if not atype:
+        # Bos intent (orn. POST /intent {}) basarili gorunmemeli.
+        res = {"ok": False, "detail": "eylem tipi bos (intent.action.type yok)",
+               "verified": False, "pid": None}
+    elif atype in ("shutdown", "restart"):
         # UIA backend bile bunu yapmaz; sadece dry-run'da raporla,
         # gercekte ayri, bilincli komut gerekir (guvenlik).
         res = {"ok": False, "detail": f"{atype} hands katmanindan engellendi (bilincli kapatma komutu kullan)",
@@ -283,6 +308,8 @@ def take_pending_confirmation(phrase: str):
         return None
     if time.time() > PENDING_CONFIRM.get("expires", 0):
         PENDING_CONFIRM["intent"] = None
+        AUDIT.write("intent", {"kind": "confirm_expired",
+                               "command_id": (p or {}).get("command_id")})
         return {"ok": False, "result": "confirm_expired"}
     PENDING_CONFIRM["intent"] = None
     return execute_intent(p, confirmed_phrase=phrase)
@@ -319,20 +346,44 @@ class HandsHandler(BaseHTTPRequestHandler):
         except Exception:
             self._json({"error": "bad json"}, 400)
             return
+        if not isinstance(body, dict):
+            self._json({"error": "bad json"}, 400)
+            return
         if self.path.startswith("/intent"):
             confirm = body.get("confirmed_phrase", "")
-            if not confirm and body.get("transcript", "").strip().lower() in \
-                    [p.lower() for p in CONFIG.get("confirm_phrases", [])]:
-                r = take_pending_confirmation(body["transcript"])
+            if not confirm and is_confirm_phrase(body.get("transcript") or ""):
+                r = take_pending_confirmation(body.get("transcript") or "")
                 self._json(r or {"ok": False, "result": "no_pending"})
                 return
-            self._json(execute_intent(body.get("intent", {}), confirm))
+            self._json(execute_intent(body.get("intent") or {}, confirm))
         elif self.path.startswith("/stop"):
-            STOP_EVENT.set()
-            notify_node_agent(False)
+            # Once yanit yaz, sonra durdur: run_server kapanirken bu baglanti
+            # kesilmesin. notify_node_agent(False) run_server'in finally'sinda.
             self._json({"ok": True, "result": "stopping"})
+            STOP_EVENT.set()
         else:
             self._json({"error": "not found"}, 404)
+
+
+def run_server(srv):
+    """Sunucuyu calistir; STOP_EVENT set edilince (POST /stop) temiz cik."""
+    STOP_EVENT.clear()
+    t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.1},
+                         daemon=True)
+    t.start()
+    try:
+        # Eskiden serve_forever() dogrudan cagriliyordu; /stop STOP_EVENT'i
+        # set ediyor ama onu okuyan yoktu, yani surec hic durmuyordu.
+        while not STOP_EVENT.wait(0.1):
+            pass
+    except KeyboardInterrupt:
+        pass
+    finally:
+        STOP_EVENT.set()
+        srv.shutdown()
+        srv.server_close()
+        t.join(2)
+        notify_node_agent(False)
 
 
 def main():
@@ -340,13 +391,7 @@ def main():
     print(f"[hands] backend={BACKEND.name} port={port} pid={os.getpid()}", flush=True)
     print("[hands] Ctrl+C veya POST /stop ile durur", flush=True)
     srv = ThreadingHTTPServer(("127.0.0.1", port), HandsHandler)
-    try:
-        srv.serve_forever(poll_interval=0.25)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        notify_node_agent(False)
-        srv.server_close()
+    run_server(srv)
 
 
 if __name__ == "__main__":

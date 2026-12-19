@@ -10,3 +10,4 @@ _append2.py
 fix.py
 *.log
 .venv/
+.loop/

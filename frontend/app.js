@@ -841,11 +841,15 @@ window.__machine = { state, midnightReset, openCase };
       const ver = s.version || '?'; const up = s.uptime_s!=null ? s.uptime_s+'s' : '?'; const rc = s.rules_count!=null ? s.rules_count : '?';
       const etwLast = etw.last_t ? String(etw.last_t).slice(11,19) : '-';
       const etwCount = etw.count!=null ? etw.count : 0;
+      const k1 = s.k1 || {};
+      const k1Last = k1.last_t ? String(k1.last_t).slice(11,19) : '-';
+      const k1Count = k1.count!=null ? k1.count : 0;
+      const k1Drop = k1.dropped!=null ? k1.dropped : 0;
       const face = (s.faces&&s.faces[0])||null;
       const liveness = face && face.liveness ? (face.liveness.ok?'CANLI':'STATIK') : '-';
       const pose = face && face.match_pose ? face.match_pose : '-';
       const dist = face && face.match_dist!=null ? Number(face.match_dist).toFixed(3) : '-';
-      st.textContent = `v=${ver} up=${up} | admin=${admin.is_admin?'EVET':'HAYIR'} | etw=${etw.available?'AKTIF':'KAPALI'} n=${etwCount} son=${etwLast} | face=${face?face.role:'YOK'} d=${dist} pose=${pose} live=${liveness} | rules=${rc} | olay=${an} | fg=${fgTxt}`;
+      st.textContent = `v=${ver} up=${up} | admin=${admin.is_admin?'EVET':'HAYIR'} | etw=${etw.available?'AKTIF':'KAPALI'} n=${etwCount} son=${etwLast} | k1=${k1.available?'AKTIF':'KAPALI'} n=${k1Count} d=${k1Drop} son=${k1Last} | face=${face?face.role:'YOK'} d=${dist} pose=${pose} live=${liveness} | rules=${rc} | olay=${an} | fg=${fgTxt}`;
       st.style.color = admin.is_admin ? '#7CFF7C' : '#ffdf7c';
       renderProcs(s.processes || []);
       try{

@@ -637,6 +637,25 @@ def ollama_generate(prompt, model="qwen2.5:0.5b", timeout=90):
         data = json.loads(r.read().decode("utf-8", errors="ignore"))
     return (data.get("response") or "").strip()
 
+def ollama_generate_stream(prompt, model="qwen2.5:0.5b", timeout=180):
+    """Ollama stream=true: metni parca parca uretir (generator)."""
+    payload = {"model": model, "prompt": prompt, "stream": True, "options": {"temperature": 0.2, "num_predict": 450}}
+    req = urllib.request.Request("http://127.0.0.1:11434/api/generate",
+        data=json.dumps(payload).encode("utf-8"), headers={"Content-Type":"application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        for raw in r:
+            line = raw.decode("utf-8", errors="ignore").strip()
+            if not line:
+                continue
+            try:
+                j = json.loads(line)
+            except Exception:
+                continue
+            if j.get("response"):
+                yield j["response"]
+            if j.get("done"):
+                break
+
 def ask_brain(question, context, model):
     ctx = json.dumps(context, ensure_ascii=False)[:12000]
     prompt = ("Sen MACHINE adinda yerel bir sistem gozlem zeka modulunsun.\n"
@@ -651,35 +670,40 @@ CHAT_LOCK = threading.Lock()
 CHAT_HISTORY_MAX = 8  # mesaj (4 tur)
 
 def _command_hints():
-    """commands.json'daki taninmis komut ornekleri (sohbet modeli gercek yonlendirme verebilsin)."""
+    """commands.json'dan somut komut ornekleri (model gercek yonlendirme verebilsin)."""
     try:
         data = json.loads((BASE / "commands.json").read_text(encoding="utf-8"))
-        phrases = []
-        for c in data.get("commands", [])[:12]:
+        out = []
+        for c in data.get("commands", [])[:8]:
             ps = c.get("phrases") or []
             if ps:
-                phrases.append(ps[0])
-        return "; ".join(phrases)
+                out.append(ps[0].replace("{arg}", "chrome"))
+        return "; ".join(out[:6])
     except Exception:
         return ""
 
-def chat_answer(text, model=None):
-    """Kullanici metnine Turkce sohbet yaniti (yerel Ollama, kisa baglamli)."""
-    model = model or CHAT_MODEL
+def _chat_prompt(text):
     with CHAT_LOCK:
         hist = list(CHAT_HISTORY)
     ctx = "".join(("KULLANICI" if r == "user" else "MACHINE") + ": " + t + "\n" for r, t in hist)
     hints = _command_hints()
-    prompt = ("Sen MACHINE'sin: kullanicinin kendi bilgisayarinda calisan yerel bir operator asistani. "
-              "Kisa, net, samimi Turkce konus; en fazla 2-3 cumle, kendini tekrar etme. Bilmedigini uydurma. Su an: " + ts() + ".\n"
-              + (("Kullanici sana sesli komutlarla da hitap edebilir; taninan komut ornekleri: " + hints + ".\n") if hints else "")
-              + "\n" + (("ONCEKI KONUSMA:\n" + ctx + "\n") if ctx else "")
-              + "KULLANICI:\n" + str(text) + "\n\nMACHINE:")
-    ans = ollama_generate(prompt, model=model, timeout=120)
-    if ans:
-        with CHAT_LOCK:
-            CHAT_HISTORY.extend([("user", str(text)), ("assistant", ans)])
-            del CHAT_HISTORY[:-CHAT_HISTORY_MAX]
+    return ("Sen MACHINE'sin: kullanicinin kendi bilgisayarinda calisan yerel bir operator asistani. "
+            "Kisa, net, samimi Turkce konus; en fazla 2-3 cumle, kendini tekrar etme. Bilmedigini uydurma. Su an: " + ts() + ".\n"
+            + (("Kullanici sana sesli komutlarla da hitap edebilir; ornekler: " + hints + ".\n") if hints else "")
+            + "\n" + (("ONCEKI KONUSMA:\n" + ctx + "\n") if ctx else "")
+            + "KULLANICI:\n" + str(text) + "\n\nMACHINE:")
+
+def _chat_record(text, ans):
+    if not ans:
+        return
+    with CHAT_LOCK:
+        CHAT_HISTORY.extend([("user", str(text)), ("assistant", ans)])
+        del CHAT_HISTORY[:-CHAT_HISTORY_MAX]
+
+def chat_answer(text, model=None):
+    """Kullanici metnine Turkce sohbet yaniti (yerel Ollama, kisa baglamli)."""
+    ans = ollama_generate(_chat_prompt(text), model=model or CHAT_MODEL, timeout=120)
+    _chat_record(text, ans)
     return ans
 
 def translate_en(text, model=None):
@@ -687,6 +711,14 @@ def translate_en(text, model=None):
     model = model or CHAT_MODEL
     prompt = ("Translate the following Turkish text to English. Output ONLY the translation.\n\n" + str(text))
     return ollama_generate(prompt, model=model, timeout=120)
+
+def _first_sentence(text, max_len=200):
+    """TTS icin yalnizca ilk cumle: uzun yaniti bastan sona okutmayiz."""
+    t = " ".join(str(text or "").split())
+    if not t:
+        return ""
+    m = re.match(r"(.+?[.!?])(\s|$)", t)
+    return (m.group(1) if m else t)[:max_len]
 
 # TTS calarken voice katmani bunu gorup mikrofonu temizler (yanki dongusu).
 SPEAK_BUSY = {"n": 0}
@@ -702,6 +734,25 @@ def _speak_guard(text):
     finally:
         with SPEAK_LOCK:
             SPEAK_BUSY["n"] -= 1
+
+def _speak_answer(answer, wait=False):
+    """Yanitin ILK CUMLESINI Ingilizceye cevirip TTS'e verir.
+
+    Donus: (spoken, speak_queued, speak_done)
+    """
+    if not answer or not machine_tts.available():
+        return "", False, False
+    short = _first_sentence(answer)
+    try:
+        spoken = translate_en(short) or ""
+    except Exception:
+        spoken = ""
+    src = _first_sentence(spoken or short)
+    if wait:
+        _speak_guard(src)
+        return spoken, False, True
+    threading.Thread(target=_speak_guard, args=(src,), daemon=True).start()
+    return spoken, True, False
 
 # ---------------------------- rendering ----------------------------
 
@@ -1327,24 +1378,39 @@ class NodeHandler(BaseHTTPRequestHandler):
                 if not text:
                     self._json({"ok": False, "error": "metin bos"}, 400)
                     return
-                answer = chat_answer(text)
-                spoken = ""
-                speak_queued = False
-                speak_done = False
-                if body.get("speak", True) and answer and machine_tts.available():
+                if body.get("stream"):
+                    # NDJSON akisi: her satir {"chunk": ...} ; son satir {"done": true, ...}
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/x-ndjson")
+                    ao = self._cors_origin()
+                    if ao:
+                        self.send_header("Access-Control-Allow-Origin", ao)
+                        self.send_header("Vary", "Origin")
+                    self.end_headers()
+                    def _w(obj):
+                        self.wfile.write((json.dumps(obj, ensure_ascii=False) + "\n").encode())
+                        self.wfile.flush()
+                    parts = []
                     try:
-                        spoken = translate_en(answer) or ""
-                    except Exception:
-                        spoken = ""
-                    src = spoken or answer
-                    if body.get("wait"):
-                        # senkron: ses bitene kadar yaniti beklet (voice katmani
-                        # yanit dondugunde mikrofon tamponunu guvenle temizler).
-                        _speak_guard(src)
-                        speak_done = True
-                    else:
-                        threading.Thread(target=_speak_guard, args=(src,), daemon=True).start()
-                        speak_queued = True
+                        for chunk in ollama_generate_stream(_chat_prompt(text), model=CHAT_MODEL):
+                            parts.append(chunk)
+                            _w({"chunk": chunk})
+                    except Exception as e:
+                        _w({"error": str(e)})
+                    answer = "".join(parts).strip()
+                    _chat_record(text, answer)
+                    spoken, queued, done = ("", False, False)
+                    if body.get("speak", True) and answer:
+                        spoken, queued, done = _speak_answer(answer)
+                    _w({"done": True, "answer": answer, "spoken": spoken,
+                        "speak_queued": queued, "speak_done": done, "model": CHAT_MODEL})
+                    return
+                answer = chat_answer(text)
+                spoken, speak_queued, speak_done = ("", False, False)
+                if body.get("speak", True) and answer:
+                    # wait=True: ses bitene kadar yaniti beklet (voice katmani
+                    # yanit dondugunde mikrofon tamponunu guvenle temizler).
+                    spoken, speak_queued, speak_done = _speak_answer(answer, wait=bool(body.get("wait")))
                 self._json({"ok": True, "answer": answer, "spoken": spoken,
                             "speak_queued": speak_queued, "speak_done": speak_done,
                             "model": CHAT_MODEL})

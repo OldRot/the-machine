@@ -238,6 +238,36 @@ function addChat(who, text, cls = '') {
   el.chat.appendChild(line);
   while (el.chat.children.length > 40) el.chat.firstChild.remove();
   el.chat.scrollTop = el.chat.scrollHeight;
+  return t;
+}
+
+async function chatStream(text) {
+  const r = await fetch(API + '/api/chat', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, stream: true, speak: true }),
+    signal: AbortSignal.timeout(300000),
+  });
+  if (!r.ok || !r.body) throw new Error('http ' + r.status);
+  const reader = r.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  const lineEl = addChat('MACHINE', '');
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const raw = buf.slice(0, i); buf = buf.slice(i + 1);
+      if (!raw.trim()) continue;
+      let j;
+      try { j = JSON.parse(raw); } catch { continue; }
+      if (j.chunk) { lineEl.textContent += j.chunk; el.chat.scrollTop = el.chat.scrollHeight; }
+      if (j.error) addChat('MACHINE', j.error, 'err');
+      if (j.done && j.spoken) addChat('SES', j.spoken, 'tts');
+    }
+  }
+  if (!lineEl.textContent) lineEl.textContent = '…';
 }
 
 el.sayForm.addEventListener('submit', async (e) => {
@@ -247,12 +277,7 @@ el.sayForm.addEventListener('submit', async (e) => {
   el.sayInput.value = '';
   addChat('SEN', text);
   try {
-    const r = await jpost('/api/chat', { text, speak: true }, 300000); // LLM + TTS yavaş olabilir
-    if (r.ok) {
-      addChat('MACHINE', r.answer || '…');
-      if (r.spoken) addChat('SES', r.spoken, 'tts');
-      else if (r.speak_queued) addChat('SES', 'seslendiriliyor…', 'tts');
-    } else addChat('MACHINE', r.error || 'yanıt yok', 'err');
+    await chatStream(text);
   } catch (err) { addChat('MACHINE', 'node yanıt vermiyor: ' + err.message, 'err'); }
 });
 

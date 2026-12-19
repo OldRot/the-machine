@@ -55,6 +55,18 @@ def _request_full(port, path, data=None, headers=None, method=None):
         return e.code, dict(e.headers), (json.loads(raw) if raw else {})
 
 
+def _raw(port, path, data, headers=None):
+    """Ham yanit govdesi (NDJSON akisi gibi JSON olmayan cevaplar icin)."""
+    url = f"http://127.0.0.1:{port}{path}"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    req = urllib.request.Request(url, data=data, method="POST")
+    req.add_header("Content-Type", "application/json")
+    for k, v in (headers or {}).items():
+        req.add_header(k, v)
+    with opener.open(req, timeout=15) as r:
+        return r.status, r.read().decode("utf-8")
+
+
 class ApiBase(unittest.TestCase):
     """Sunucuyu bir kez kaldirir; her testte DB/log gecici dizine tasinir."""
 
@@ -325,6 +337,37 @@ class TestPostEndpoints(ApiBase):
         code, body = self.get("/api/speak")
         self.assertEqual(code, 200)
         self.assertIn("busy", body)
+
+    def test_chat_stream_ndjson(self):
+        with node.CHAT_LOCK:
+            node.CHAT_HISTORY.clear()
+        self.addCleanup(lambda: node.CHAT_HISTORY.clear())
+        with mock.patch.object(node, "ollama_generate_stream", lambda *a, **k: iter(["Mer", "haba!"])), \
+                mock.patch.object(node.machine_tts, "available", return_value=False):
+            code, raw = _raw(self.port, "/api/chat",
+                             json.dumps({"text": "selam", "stream": True}).encode())
+        self.assertEqual(code, 200)
+        lines = [json.loads(l) for l in raw.splitlines() if l.strip()]
+        self.assertEqual("".join(l.get("chunk", "") for l in lines), "Merhaba!")
+        self.assertTrue(lines[-1]["done"])
+        self.assertEqual(lines[-1]["answer"], "Merhaba!")
+
+    def test_first_sentence_only_spoken(self):
+        seen = []
+        with mock.patch.object(node, "chat_answer", return_value="Birinci cumle. Ikinci cumle."), \
+                mock.patch.object(node, "translate_en", lambda t, model=None: seen.append(t) or "First sentence."), \
+                mock.patch.object(node.machine_tts, "available", return_value=True), \
+                mock.patch.object(node.machine_tts, "speak", lambda text, play=True: None):
+            code, body = self.post("/api/chat", {"text": "selam", "wait": True})
+        self.assertEqual(code, 200)
+        self.assertEqual(seen, ["Birinci cumle."])  # yalnizca ilk cumle cevrilir
+        self.assertTrue(body["speak_done"])
+
+    def test_first_sentence_helper(self):
+        self.assertEqual(node._first_sentence("Bir. Iki."), "Bir.")
+        self.assertEqual(node._first_sentence("Noktasiz cumle"), "Noktasiz cumle")
+        self.assertEqual(node._first_sentence(""), "")
+        self.assertEqual(node._first_sentence(None), "")
 
     def test_chat_error_reported(self):
         with mock.patch.object(node, "chat_answer", side_effect=RuntimeError("ollama yok")):

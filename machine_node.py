@@ -866,25 +866,26 @@ def _node_worker(interval):
             if prev_procs:
                 events = score_events(diff_snapshots(prev_procs, procs)["new"], diff_listeners(prev_listeners, listeners), diff_remotes(prev_remotes, remotes), procs)
                 # drain ETW events (K0) into main stream
+                etw_main = []
                 try:
                     with ETW_LOCK:
                         etw_batch = list(ETW_PENDING)
                         ETW_PENDING.clear()
                     if etw_batch:
                         # keep only interesting ETW events for main feed (process/image)
-                        main_etw = [e for e in etw_batch if e.get("kind") in ("etw_processstart","etw_processstop","etw_imageload")]
-                        events.extend(main_etw[:50])
+                        etw_main = [e for e in etw_batch if e.get("kind") in ("etw_processstart","etw_processstop","etw_imageload")]
+                        events.extend(etw_main[:50])
                 except Exception:
                     pass
-                # drain K1 kernel events into main stream
+                # drain K1 kernel events into main stream (ETW ile cift kayit ayiklanir)
                 try:
                     with K1_LOCK:
                         k1_batch = list(K1_PENDING)
                         K1_PENDING.clear()
                     if k1_batch:
                         self_pids = _agent_pids()
-                        main_k1 = [e for e in k1_batch if int((e.get("meta") or {}).get("pid") or -1) not in self_pids]
-                        events.extend(main_k1[:50])
+                        k1_main = [e for e in k1_batch if int((e.get("meta") or {}).get("pid") or -1) not in self_pids]
+                        events.extend(dedupe_process_events(etw_main, k1_main)[:50])
                 except Exception:
                     pass
                 try:
@@ -1057,6 +1058,8 @@ def _k1_worker():
             tick = 0
             while True:
                 events = client.get_events(64)
+                if not events and client.last_error is not None:
+                    raise RuntimeError(f"k1 aygit hatasi: winerr={client.last_error}")
                 if events:
                     now_t = ts()
                     with K1_LOCK:
@@ -1084,6 +1087,38 @@ def _k1_worker():
             client.close()
         time.sleep(backoff)
         backoff = min(backoff * 2, 60)
+
+# ---------------------------- sensor birlestirme (ETW + K1) ----------------------------
+
+def _evt_time(s):
+    """Node olay zamanini (ts() formati) datetime'a cevirir; olmazsa None."""
+    try:
+        return dt.datetime.strptime(str(s), "%Y-%m-%d %H:%M:%S %z")
+    except Exception:
+        return None
+
+def dedupe_process_events(etw_events, k1_events, window_s=5):
+    """Ayni surec olayini hem ETW hem K1 raporlarsa K1 kopyasini atar (ETW oncelikli).
+
+    Karsilastirma pid + zaman penceresi (window_s saniye) iledir; zaman
+    cozulemezse olay korunur.
+    """
+    seen = {}
+    for e in etw_events:
+        if e.get("kind") in ("etw_processstart", "etw_processstop"):
+            pid = (e.get("meta") or {}).get("pid")
+            if pid is not None:
+                seen.setdefault(int(pid), []).append(_evt_time(e.get("t")))
+    out = []
+    for e in k1_events:
+        if e.get("kind") in ("k1_process_create", "k1_process_exit"):
+            pid = (e.get("meta") or {}).get("pid")
+            t = _evt_time(e.get("t"))
+            times = seen.get(int(pid)) if pid is not None else None
+            if times and t is not None and any(x is not None and abs((t - x).total_seconds()) <= window_s for x in times):
+                continue
+        out.append(e)
+    return out
 
 class NodeHandler(BaseHTTPRequestHandler):
     def log_message(self, *a):

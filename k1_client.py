@@ -216,6 +216,7 @@ class K1Client:
         if not ok:
             self.last_error = ctypes.get_last_error()
             return None
+        self.last_error = None
         return returned.value
 
     def get_events(self, max_events=64):

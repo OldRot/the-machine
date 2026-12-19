@@ -42,6 +42,7 @@ def main():
     threading.Thread(target=mn._node_worker, args=(4,), daemon=True).start()
     threading.Thread(target=mn._face_worker, daemon=True).start()
     threading.Thread(target=mn._etw_worker, daemon=True).start()
+    threading.Thread(target=mn._k1_worker, daemon=True).start()
     api_srv = mn.ThreadingHTTPServer(("127.0.0.1", 8798), mn.NodeHandler)
     threading.Thread(target=api_srv.serve_forever, daemon=True).start()
     handler = functools.partial(QuietHandler, directory=str(frontend_dir()))
@@ -50,7 +51,7 @@ def main():
     import webview
 
     webview.create_window(
-        "THE MACHINE",
+        f"THE MACHINE v{mn.VERSION}",
         "http://127.0.0.1:8777/",
         width=1600,
         height=1000,

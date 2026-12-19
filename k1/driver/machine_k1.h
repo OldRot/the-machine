@@ -56,6 +56,12 @@ typedef struct _K1_EVENT_BATCH {
 #define K1_EVENT_OFFSET     8    // FIELD_OFFSET(K1_EVENT_BATCH, Events)
 #define K1_EVENT_SIZE       560  // sizeof(K1_EVENT_ENTRY)
 
+// IOCTL tampon aritmetiği bu sabitlere dayalı: yapıdan koparsa derleme kırılır.
+#ifdef _KERNEL_MODE
+C_ASSERT(sizeof(K1_EVENT_ENTRY) == K1_EVENT_SIZE);
+C_ASSERT(FIELD_OFFSET(K1_EVENT_BATCH, Events) == K1_EVENT_OFFSET);
+#endif
+
 typedef struct _K1_STATS {
     UINT64 Pushed;
     UINT32 Dropped;

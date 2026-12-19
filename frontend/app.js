@@ -29,10 +29,10 @@ async function jget(path) {
   if (!r.ok) throw new Error('http ' + r.status);
   return r.json();
 }
-async function jpost(path, body) {
+async function jpost(path, body, timeoutMs = 6000) {
   const r = await fetch(API + path, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body || {}), signal: AbortSignal.timeout(6000),
+    body: JSON.stringify(body || {}), signal: AbortSignal.timeout(timeoutMs),
   });
   return r.json();
 }
@@ -247,7 +247,7 @@ el.sayForm.addEventListener('submit', async (e) => {
   el.sayInput.value = '';
   addChat('SEN', text);
   try {
-    const r = await jpost('/api/chat', { text, speak: true });
+    const r = await jpost('/api/chat', { text, speak: true }, 300000); // LLM + TTS yavaş olabilir
     if (r.ok) {
       addChat('MACHINE', r.answer || '…');
       if (r.spoken) addChat('SES', r.spoken, 'tts');

@@ -15,7 +15,7 @@ Remove-Item -Recurse -Force .\dist\TheMachine -ErrorAction SilentlyContinue
 & $Python -m PyInstaller --noconfirm --clean TheMachine.spec
 if ($LASTEXITCODE -ne 0) { throw "pyinstaller failed" }
 
-foreach ($f in @('rules.json','admin_template.json')) {
+foreach ($f in @('rules.json','commands.json')) {
   if (Test-Path $f) { Copy-Item $f "dist\TheMachine\$f" -Force }
 }
 

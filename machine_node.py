@@ -650,15 +650,30 @@ CHAT_HISTORY = []  # son turlar; surec yeniden baslarsa sifirlanir
 CHAT_LOCK = threading.Lock()
 CHAT_HISTORY_MAX = 8  # mesaj (4 tur)
 
+def _command_hints():
+    """commands.json'daki taninmis komut ornekleri (sohbet modeli gercek yonlendirme verebilsin)."""
+    try:
+        data = json.loads((BASE / "commands.json").read_text(encoding="utf-8"))
+        phrases = []
+        for c in data.get("commands", [])[:12]:
+            ps = c.get("phrases") or []
+            if ps:
+                phrases.append(ps[0])
+        return "; ".join(phrases)
+    except Exception:
+        return ""
+
 def chat_answer(text, model=None):
     """Kullanici metnine Turkce sohbet yaniti (yerel Ollama, kisa baglamli)."""
     model = model or CHAT_MODEL
     with CHAT_LOCK:
         hist = list(CHAT_HISTORY)
     ctx = "".join(("KULLANICI" if r == "user" else "MACHINE") + ": " + t + "\n" for r, t in hist)
+    hints = _command_hints()
     prompt = ("Sen MACHINE'sin: kullanicinin kendi bilgisayarinda calisan yerel bir operator asistani. "
-              "Kisa, net, samimi Turkce konus; en fazla 2-3 cumle. Bilmedigini uydurma. Su an: " + ts() + ".\n\n"
-              + (("ONCEKI KONUSMA:\n" + ctx + "\n") if ctx else "")
+              "Kisa, net, samimi Turkce konus; en fazla 2-3 cumle, kendini tekrar etme. Bilmedigini uydurma. Su an: " + ts() + ".\n"
+              + (("Kullanici sana sesli komutlarla da hitap edebilir; taninan komut ornekleri: " + hints + ".\n") if hints else "")
+              + "\n" + (("ONCEKI KONUSMA:\n" + ctx + "\n") if ctx else "")
               + "KULLANICI:\n" + str(text) + "\n\nMACHINE:")
     ans = ollama_generate(prompt, model=model, timeout=120)
     if ans:

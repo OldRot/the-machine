@@ -240,12 +240,11 @@ def load_config(path=CONFIG_PATH):
     cfg = {
         "backend_stt": "auto",          # auto | fake | faster-whisper
         "backend_hands": "dry-run",     # dry-run | uia
-        "whisper_model": "large-v3-turbo",
+        "whisper_model": "small",
         "whisper_device": "cuda",
         "whisper_compute": "int8_float16",
         "min_stt_confidence": 0.55,
         "min_match_score": 0.72,
-        "face_gate": "warn",            # warn | strict | off
         "node_api": "http://127.0.0.1:8798",
         "hands_api": "http://127.0.0.1:8799",
         "hands_token": "CHANGE-ME-LOCAL-TOKEN",

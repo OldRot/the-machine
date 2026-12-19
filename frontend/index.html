@@ -4,278 +4,111 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>THE MACHINE — Local Node</title>
-  <meta name="description" content="Person of Interest esinli, tamamen yerel çalışan yüz takip terminali. Kamera görüntüsü cihazdan ayrılmaz.">
+  <title>THE MACHINE</title>
+  <meta name="description" content="Yerel operatör konsolu.">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%23050607'/%3E%3Crect x='4.5' y='4.5' width='7' height='7' fill='none' stroke='%23e8e8e2'/%3E%3Crect x='6.5' y='6.5' width='3' height='3' fill='%23e8e8e2'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="fonts.css">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
 
-  <!-- ============ BOOT / OPTICAL INPUT ============ -->
+  <!-- ============ BOOT ============ -->
   <div class="boot" id="boot">
-    <div class="grain" aria-hidden="true"></div>
-    <div class="boot-rule top"></div>
-    <div class="boot-frame">
-      <header class="boot-top">
-        <div class="wordmark">
-          <span class="mark" aria-hidden="true"><i></i></span>
-          <span>THE MACHINE<em>// LOCAL NODE 01</em></span>
-        </div>
-        <div class="boot-meta">
-          <span>YEREL NODE 01</span>
-          <span id="bootClock">--:--:--</span>
-        </div>
-      </header>
-
-      <main class="boot-main">
-        <div class="boot-reticle" aria-hidden="true">
-          <span class="r-corner tl"></span><span class="r-corner tr"></span>
-          <span class="r-corner bl"></span><span class="r-corner br"></span>
-          <span class="r-cross"></span>
-        </div>
-
-        <p class="boot-eyebrow" id="bootEyebrow">GİZLİ PROGRAM <span>/</span> MPOV TERMINAL</p>
-        <h1 class="boot-title" id="bootTitle">Sen izleniyorsun<span class="dot">.</span><span class="caret" aria-hidden="true"></span></h1>
-
-        <div class="boot-lines" id="bootLines">
-          <p>Her kamera bir göz.</p>
-          <p>Her kayıt bir iz.</p>
-          <p>Ben onları birleştiren makineyim.</p>
-          <p>Kimsenin görmediği sayıları görürüm.</p>
-          <p>Kurban ya da fail — fark etmez.</p>
-          <p>Numaran çıktığında hikâye başlar.</p>
-        </div>
-
-        <div class="boot-terminal" id="bootTerminal" hidden>
-          <div class="boot-log" id="bootLog"></div>
-          <div class="boot-progress" aria-hidden="true"><i id="bootProgressBar"></i></div>
-        </div>
-
-        <div class="boot-actions" id="bootActions">
-          <button class="btn-start" id="startBtn" type="button">
-            <span class="btn-square" aria-hidden="true"></span>
-            <span class="btn-label">GÖZETİMİ BAŞLAT</span>
-            <span class="btn-cam">CAM 01</span>
-          </button>
-          <p class="boot-note">Kamera erişimi istenir · görüntü cihazdan ayrılmaz · kayıt tutulmaz</p>
-        </div>
-
-        <div class="boot-error" id="bootError" hidden role="alert">
-          <p class="be-title">OPTİK GİRİŞ KURULAMADI</p>
-          <p class="be-msg" id="bootErrorMsg"></p>
-          <button class="btn-ghost" id="retryBtn" type="button">TEKRAR DENE</button>
-        </div>
-      </main>
-
-      <footer class="boot-foot">
-        <span>PERSON OF INTEREST (CBS, 2011–2016) ESİNLİ · FAN YAPIMI</span>
-        <span>478 NOKTA · TAMAMEN YEREL İŞLEM</span>
-      </footer>
+    <div class="boot-card">
+      <h1>THE MACHINE</h1>
+      <p class="sub">Operatör konsolu · <span id="bootVersion">v0.3.1</span></p>
+      <div class="boot-steps" id="bootSteps"></div>
+      <div class="boot-error" id="bootError" hidden>
+        <p id="bootErrorMsg"></p>
+      </div>
+      <div class="boot-cta">
+        <button class="btn primary" id="startBtn" type="button">GÖZETİMİ BAŞLAT</button>
+      </div>
     </div>
-    <div class="boot-rule bottom"></div>
   </div>
 
-  <!-- ============ CONSOLE ============ -->
+  <!-- ============ KONSOL ============ -->
   <div class="app" id="app" aria-hidden="true">
 
-    <header class="topbar">
-      <div class="brand">
-        <span class="brand-mark" aria-hidden="true"><i></i></span>
-        <span class="brand-text">THE MACHINE<small>PRIMARY NODE / 01</small></span>
+    <header>
+      <div class="brand"><b>THE MACHINE</b><small id="brandHost">–</small></div>
+      <div class="metrics">
+        <span>CPU <b id="mCpu">–</b></span>
+        <span>RAM <b id="mRam">–</b></span>
+        <span>UP <b id="mUp">–</b></span>
       </div>
-
-      <div class="top-status" id="topStatus">
-        <span class="status-dot" id="statusDot"></span>
-        <span id="statusText">INITIALIZING</span>
-        <span class="sep">/</span>
-        <span id="subjectCount">0 SUBJECTS</span>
+      <div class="sensors">
+        <span class="sensor" id="sVoice"><span class="dot"></span>SES</span>
+        <span class="sensor" id="sEtw"><span class="dot"></span>ETW</span>
+        <span class="sensor" id="sK1"><span class="dot"></span>K1</span>
       </div>
-
-      <div class="top-right">
-        <div class="clock">
-          <span id="clockTime">00:00:00</span><small id="clockMs">.000</small>
-          <span id="clockDate">—</span>
-        </div>
-        <button class="icon-btn" id="soundBtn" type="button" aria-pressed="true" title="Sesi aç / kapat" aria-label="Sesi aç veya kapat">
-          <svg class="ico-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/><path d="M19 6a8.5 8.5 0 0 1 0 12"/></svg>
-          <svg class="ico-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16 9l5 5M21 9l-5 5"/></svg>
-        </button>
-      </div>
+      <div class="spacer"></div>
+      <div class="clock"><b id="clockTime">--:--:--</b><span id="clockDate">–</span></div>
     </header>
 
-    <main class="layout">
+    <main>
+      <!-- ================= ORTA ================= -->
+      <div class="col">
 
-      <!-- FEED -->
-      <section class="feed-panel" aria-label="Kamera görüntüsü">
-        <header class="panel-head">
-          <div class="ph-left">
-            <span class="rec-dot"></span>
-            <span class="ph-cam">CAM 01</span>
-            <em>PRIMARY FEED</em>
-          </div>
-          <div class="ph-right">
-            <span id="feedRes">—</span>
-            <span id="feedFps">— FPS</span>
-            <span class="enc">LOCAL ONLY</span>
-          </div>
-        </header>
+        <section class="panel grow">
+          <div class="panel-head"><b>Olay akışı</b><span class="tag" id="evTag">son 60</span></div>
+          <div class="panel-body" id="eventList"></div>
+        </section>
 
-        <div class="feed-body" id="feedBody">
-          <div class="stage" id="stage">
-            <video id="video" playsinline muted autoplay></video>
-            <img id="videoFeed" alt="" hidden>
-            <canvas id="overlay" class="overlay"></canvas>
+        <section class="panel">
+          <div class="panel-head"><b>Ses</b><span class="tag" id="voiceTag">–</span></div>
+          <div class="chat" id="chat"></div>
+          <form class="vin" id="sayForm">
+            <input id="sayInput" placeholder="yaz…" autocomplete="off" aria-label="Seslendirilecek metin">
+            <button class="btn" type="submit" id="sayBtn">Söyle</button>
+          </form>
+        </section>
+      </div>
 
-            <div class="stage-scan" id="stageScan" aria-hidden="true"></div>
-            <div class="stage-scanlines" id="stageScanlines" aria-hidden="true"></div>
-            <div class="grain stage-grain" aria-hidden="true"></div>
+      <!-- ================= SAĞ ================= -->
+      <div class="col right">
+        <section class="panel">
+          <div class="panel-head"><b>Kontrol</b><span class="tag">8798</span></div>
+          <form class="ctlrow" id="actForm">
+            <input type="number" id="actPid" min="1" placeholder="PID" aria-label="PID">
+            <select id="actKind" aria-label="Aksiyon">
+              <option value="terminate">terminate</option>
+              <option value="suspend">suspend</option>
+              <option value="resume">resume</option>
+              <option value="kill">kill</option>
+              <option value="priority_low">priority_low</option>
+              <option value="priority_normal">priority_normal</option>
+              <option value="priority_high">priority_high</option>
+            </select>
+            <button class="btn red" type="submit">Uygula</button>
+          </form>
+          <div class="act-status" id="actStatus" hidden></div>
+          <div class="susp" id="suspRow">askıda süreç yok</div>
+        </section>
 
-            <div class="frame-corners" aria-hidden="true">
-              <span class="fc tl"></span><span class="fc tr"></span>
-              <span class="fc bl"></span><span class="fc br"></span>
-            </div>
-
-            <div class="hud hud-tl">
-              <span id="timecode">00:00:00:00</span>
-              <small>CAM 01 / OPTICAL</small>
-            </div>
-            <div class="hud hud-tr">
-              <span>MPOV</span>
-              <small>478 NOKTA</small>
-            </div>
-            <div class="hud hud-bl">
-              <span>NODE 0x7F</span>
-              <small>127.0.0.1 / LOCALHOST</small>
-            </div>
-            <div class="hud hud-br">
-              <span id="motionState">STABLE</span>
-              <small>MOTION VECTOR</small>
-            </div>
-
-            <div class="feed-empty" id="feedEmpty" hidden>
-              <span class="loader-square" aria-hidden="true"></span>
-              <span>OPTICAL INPUT / SEARCHING</span>
-            </div>
-
-            <div class="access-gate" id="accessGate" hidden>
-              <div class="ag-title">ACCESS DENIED</div>
-              <div class="ag-sub" id="accessGateSub">ADMIN FACE REQUIRED</div>
-            </div>
-
-            <div class="callout" id="callout" hidden>
-              <div class="callout-head">
-                <span class="rec-dot"></span>
-                <span>CASE OPENED</span>
-                <em>LOCAL</em>
-              </div>
-              <div class="callout-number" id="calloutNumber">•••-••-••••</div>
-              <div class="callout-meta">FIRST SEEN <span>//</span> <span id="calloutTime">--:--</span></div>
-              <div class="callout-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-              <div class="callout-note">Dosya açıldı. Onay gerekmez.</div>
-            </div>
-          </div>
-        </div>
-
-        <footer class="feed-foot">
-          <div><span>SUBJECTS</span><b id="trackCount">00</b></div>
-          <div><span>SIGNAL</span><b id="signalValue">—</b></div>
-          <div><span>INFERENCE</span><b id="inferValue">—</b></div>
-          <div class="grow"></div>
-          <div class="feed-note" id="feedNote">AWAITING OPTICAL INPUT</div>
-        </footer>
-      </section>
-
-      <!-- SAĞ RAY -->
-      <aside class="rail-right">
-
-        <section class="card dossier" aria-label="Şüpheli dosyası">
-          <header class="card-head">
-            <span class="card-label">PERSON OF INTEREST</span>
-            <span class="case-id" id="caseId">CASE —</span>
-          </header>
-
-          <div class="subject-top">
-            <div class="subject-id">
-              <label class="field-label" for="subjectName">DESIGNATION</label>
-              <input id="subjectName" class="subject-name" placeholder="UNIDENTIFIED" maxlength="26" autocomplete="off" spellcheck="false" aria-label="Kişiye bir kod adı ver">
-              <div class="subject-chips">
-                <span class="chip chip-amber" id="roleChip">ADMIN / ANALOG</span>
-                <span class="chip" id="classChip">IRRELEVANT</span>
-              </div>
-            </div>
-          </div>
-
-          <div class="number-block">
-            <span class="field-label">TRACK ID</span>
-            <div class="poi-number" id="poiNumber" data-state="waiting">—</div>
-            <span class="number-note" id="numberNote">AWAITING SUBJECT</span>
-          </div>
-
-          <div class="data-grid">
-            <div><span>ORIGIN</span><b>CAM 01 / LOCAL</b></div>
-            <div><span>FIRST SEEN</span><b id="firstSeen">—</b></div>
-            <div><span>ACCESS</span><b class="amber">ADMIN</b></div>
-            <div><span>STATUS</span><b id="subjectStatus">UNRESOLVED</b></div>
+        <section class="panel grow">
+          <div class="panel-head"><b>Süreçler</b><span class="tag" id="procTag">–</span></div>
+          <div class="panel-body table-wrap">
+            <table class="procs">
+              <colgroup><col style="width:52px"><col><col style="width:56px"><col style="width:74px"></colgroup>
+              <thead><tr><th>PID</th><th>AD</th><th style="text-align:right">CPU</th><th style="text-align:right">RAM</th></tr></thead>
+              <tbody id="procBody"></tbody>
+            </table>
           </div>
         </section>
 
-        <section class="card telemetry" aria-label="Canlı ölçümler">
-          <header class="card-head">
-            <span class="card-label">LIVE TELEMETRY</span>
-            <span class="live-tag"><i></i>STREAM</span>
-          </header>
-          <div class="tele-rows">
-            <div class="tele-row"><span>HEAD</span><b id="headPose">Y +00° / P +00°</b></div>
-            <div class="tele-row"><span>OCULAR</span><b id="ocular">—</b></div>
-            <div class="tele-row"><span>EXPRESSION</span><b id="expression">—</b></div>
-            <div class="tele-row"><span>BLINK RATE</span><b id="blinkRate">—</b></div>
-            <div class="signal-row">
-              <span>TRACK LOCK</span>
-              <div class="bar"><i id="lockBar"></i></div>
-              <b id="lockValue">0%</b>
-            </div>
-          </div>
-          <p class="tele-note">Biyometrik okuma · yerel işlem · gerçek zamanlı</p>
+        <section class="panel">
+          <div class="panel-head"><b>Günlük</b><span class="tag">machine.log</span></div>
+          <div class="panel-body" id="logBody"></div>
         </section>
-
-        <section class="card controls" aria-label="Görünüm ayarları">
-          <header class="card-head">
-            <span class="card-label">NODE CONTROLS</span>
-            <span class="case-id">LOCAL</span>
-          </header>
-          <button class="switch-row" id="meshToggle" role="switch" aria-checked="false" type="button">
-            <span>MESH OVERLAY <kbd>M</kbd></span><span class="switch"></span>
-          </button>
-          <button class="switch-row" id="scanToggle" role="switch" aria-checked="true" type="button">
-            <span>SCANLINES <kbd>L</kbd></span><span class="switch"></span>
-          </button>
-          <button class="switch-row" id="godToggle" role="switch" aria-checked="false" type="button">
-            <span>GOD MODE <kbd>G</kbd></span><span class="switch"></span>
-          </button>
-          <div class="select-row">
-            <label for="cameraSelect">CAMERA</label>
-            <select id="cameraSelect" aria-label="Kamera seç"></select>
-          </div>
-        </section>
-      </aside>
-
-      <!-- SOL RAY: olay akisi -->
-      <aside class="rail-left">
-        <section class="log-panel" aria-label="Makine günlüğü">
-          <header class="log-head">
-            <span class="card-label"><i class="rec-dot"></i> MACHINE LOG</span>
-            <span class="log-meta" id="logMeta">NODE 0x7F · UPTIME 00:00:00</span>
-          </header>
-          <div class="log-body" id="logBody" aria-live="polite"></div>
-        </section>
-      </aside>
+      </div>
     </main>
 
-    <footer class="app-foot">
-      <span>LOCAL NODE · REAL TELEMETRY · NO EXTERNAL DATABASES · ALL PROCESSING LOCAL</span>
-      <span>PERSON OF INTEREST © CBS · THE MACHINE'E SAYGIYLA</span>
-      <span class="foot-keys"><kbd>M</kbd> mesh <kbd>G</kbd> god <kbd>L</kbd> scan</span>
+    <footer>
+      <span>DB <b>machine.db</b></span><span class="sep">/</span>
+      <span>kural <b id="fRules">–</b></span><span class="sep">/</span>
+      <span>son aksiyon <b id="fLast">–</b></span><span class="sep">/</span>
+      <span id="fK1">K1: –</span>
     </footer>
   </div>
 

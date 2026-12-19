@@ -238,18 +238,6 @@ def make_backend():
 BACKEND = make_backend()
 
 
-def notify_node_agent(active: bool, seconds: int = 120):
-    """Node'a 'ajan aktif' bayragi gonder (face throttle + ETW bastirma)."""
-    try:
-        body = json.dumps({"active": active, "seconds": seconds}).encode()
-        req = urllib.request.Request(
-            CONFIG["node_api"] + "/api/agent-state", data=body,
-            headers={"Content-Type": "application/json"}, method="POST")
-        urllib.request.urlopen(req, timeout=2).read()
-    except Exception:
-        pass  # node kapali olabilir; kritik degil
-
-
 def execute_intent(intent: dict, confirmed_phrase: str = ""):
     """Intent -> eylem. Destructive ise onay penceresi + dogrulama."""
     intent = intent if isinstance(intent, dict) else {}
@@ -283,13 +271,10 @@ def execute_intent(intent: dict, confirmed_phrase: str = ""):
         res = {"ok": False, "detail": f"{atype} hands katmanindan engellendi (bilincli kapatma komutu kullan)",
                "verified": False, "pid": None}
     else:
-        notify_node_agent(True)
         try:
             res = BACKEND.execute(atype, params)
         except Exception as e:
             res = {"ok": False, "detail": str(e), "verified": False, "pid": None}
-        finally:
-            notify_node_agent(False)
 
     if res.get("pid"):
         REGISTRY.register(res["pid"])
@@ -383,7 +368,6 @@ def run_server(srv):
         srv.shutdown()
         srv.server_close()
         t.join(2)
-        notify_node_agent(False)
 
 
 def main():

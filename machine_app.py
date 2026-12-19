@@ -87,7 +87,6 @@ def start_api(mn):
     except OSError as exc:
         fatal(f"MACHINE NODE API :{API_PORT} baslatilamadi: {exc}")
     threading.Thread(target=mn._node_worker, args=(4,), daemon=True).start()
-    threading.Thread(target=mn._face_worker, daemon=True).start()
     threading.Thread(target=mn._etw_worker, daemon=True).start()
     threading.Thread(target=mn._k1_worker, daemon=True).start()
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -96,9 +95,6 @@ def start_api(mn):
 
 def main():
     mn = load_node()
-    if getattr(sys, "frozen", False):
-        mn.FACE_MODEL = Path(sys._MEIPASS) / "models" / "face_landmarker.task"
-        mn.ADMIN_TEMPLATE_PATH = Path(sys.executable).resolve().parent / "admin_template.json"
     start_api(mn)
 
     root = frontend_dir()

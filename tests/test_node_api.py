@@ -137,15 +137,15 @@ class TestGetEndpoints(ApiBase):
         self.assertIn("etw", body)
         self.assertIn("k1", body)
 
-    def test_api_face(self):
-        code, body = self.get("/api/face")
-        self.assertEqual(code, 200)
-        self.assertIn("faces", body)
-
     def test_api_agent_state(self):
         code, body = self.get("/api/agent-state")
+        self.assertEqual(code, 404)  # agent-state ucu kamera ile birlikte kaldirildi
+
+    def test_api_speak_status(self):
+        code, body = self.get("/api/speak")
         self.assertEqual(code, 200)
-        self.assertIn("active", body)
+        self.assertIn("available", body)
+        self.assertIn("voice", body)
 
     def test_api_admin_status(self):
         code, body = self.get("/api/admin_status")
@@ -164,22 +164,6 @@ class TestGetEndpoints(ApiBase):
 
 
 class TestPostEndpoints(ApiBase):
-
-    def test_agent_state_set_and_clear(self):
-        saved = dict(node.AGENT_STATE)
-
-        def restore():
-            node.AGENT_STATE.clear()
-            node.AGENT_STATE.update(saved)
-        self.addCleanup(restore)
-        code, body = self.post("/api/agent-state", {"active": True, "seconds": 5})
-        self.assertEqual(code, 200)
-        self.assertTrue(body["active"])
-        self.assertTrue(node._agent_active())
-        code, body = self.post("/api/agent-state", {"active": False, "seconds": 5})
-        self.assertEqual(code, 200)
-        self.assertFalse(body["active"])
-        self.assertFalse(node._agent_active())
 
     def test_action_on_self_rejected(self):
         code, body = self.post("/api/action", {"pid": os.getpid(), "action": "terminate"})
@@ -276,9 +260,69 @@ class TestPostEndpoints(ApiBase):
         self.assertEqual(code, 200)
         self.assertTrue(body["elevating"])
 
+    def test_chat_empty_text_rejected(self):
+        code, body = self.post("/api/chat", {})
+        self.assertEqual(code, 400)
+
+    def test_chat_returns_answer(self):
+        with mock.patch.object(node, "chat_answer", return_value="Merhaba!"), \
+                mock.patch.object(node.machine_tts, "available", return_value=False):
+            code, body = self.post("/api/chat", {"text": "selam"})
+        self.assertEqual(code, 200)
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["answer"], "Merhaba!")
+        self.assertFalse(body["speak_queued"])
+
+    def test_chat_speaks_english_translation(self):
+        import time as _time
+        said = []
+        with mock.patch.object(node, "chat_answer", return_value="Merhaba!"), \
+                mock.patch.object(node, "translate_en", return_value="Hello!"), \
+                mock.patch.object(node.machine_tts, "available", return_value=True), \
+                mock.patch.object(node.machine_tts, "speak", lambda text, play=True: said.append(text)):
+            code, body = self.post("/api/chat", {"text": "selam", "speak": True})
+            self.assertEqual(code, 200)
+            self.assertTrue(body["speak_queued"])
+            self.assertEqual(body["spoken"], "Hello!")
+            deadline = _time.time() + 3
+            while not said and _time.time() < deadline:
+                _time.sleep(0.02)
+        self.assertEqual(said, ["Hello!"])
+
+    def test_chat_error_reported(self):
+        with mock.patch.object(node, "chat_answer", side_effect=RuntimeError("ollama yok")):
+            code, body = self.post("/api/chat", {"text": "selam"})
+        self.assertEqual(code, 400)
+        self.assertFalse(body["ok"])
+
+    def test_speak_empty_text_rejected(self):
+        code, body = self.post("/api/speak", {})
+        self.assertEqual(code, 400)
+        self.assertIn("metin", body["error"])
+
+    def test_speak_unavailable(self):
+        with mock.patch.object(node.machine_tts, "available", return_value=False):
+            code, body = self.post("/api/speak", {"text": "merhaba"})
+        self.assertEqual(code, 200)
+        self.assertFalse(body["ok"])
+        self.assertFalse(body["available"])
+
+    def test_speak_queues_text(self):
+        import time as _time
+        calls = []
+        with mock.patch.object(node.machine_tts, "available", return_value=True), \
+                mock.patch.object(node.machine_tts, "speak", lambda text, play=True: calls.append(text)):
+            code, body = self.post("/api/speak", {"text": "merhaba"})
+            self.assertEqual(code, 200)
+            self.assertTrue(body["queued"])
+            deadline = _time.time() + 3
+            while not calls and _time.time() < deadline:
+                _time.sleep(0.02)
+        self.assertEqual(calls, ["merhaba"])
+
 
 class TestHandlerLockScope(unittest.TestCase):
-    """Yanit istemciye yazilirken NODE/FACE kilidi tutulmamali (yavas istemci worker'i kilitlememeli)."""
+    """Yanit istemciye yazilirken NODE kilidi tutulmamali (yavas istemci worker'i kilitlememeli)."""
 
     def _lock_free_during_json(self, path, lock):
         got = []
@@ -295,77 +339,11 @@ class TestHandlerLockScope(unittest.TestCase):
         node.NodeHandler.do_GET(h)
         return got[0]
 
-    def test_face_endpoint_releases_lock_before_write(self):
-        self.assertTrue(self._lock_free_during_json("/api/face", node.FACE_LOCK))
-
     def test_events_endpoint_releases_lock_before_write(self):
         self.assertTrue(self._lock_free_during_json("/api/events", node.NODE_LOCK))
 
     def test_health_endpoint_releases_lock_before_write(self):
         self.assertTrue(self._lock_free_during_json("/health", node.NODE_LOCK))
-
-
-class TestFeedStream(unittest.TestCase):
-    """MJPEG akisinda istemci kopmasi handler'dan istisna olarak sizmamali."""
-
-    def test_client_abort_does_not_escape(self):
-        saved = dict(node.FACE_JPEG)
-        node.FACE_JPEG.update(data=b"x", seq=1)
-        self.addCleanup(lambda: (node.FACE_JPEG.clear(), node.FACE_JPEG.update(saved)))
-
-        class Wfile:
-            def write(self, b):
-                raise ConnectionAbortedError(10053, "istemci iptal etti")
-
-            def flush(self):
-                pass
-
-        class FakeHandler:
-            path = "/api/feed"
-            wfile = Wfile()
-
-            def send_response(self, *a):
-                pass
-
-            def send_header(self, *a):
-                pass
-
-            def end_headers(self):
-                pass
-
-        node.NodeHandler.do_GET(FakeHandler())  # istisna sizarsa test hata verir
-
-    def test_feed_client_counter_balanced(self):
-        """FEED_CLIENTS: akis sirasinda 1, istemci kopunca tekrar 0."""
-        saved = dict(node.FACE_JPEG)
-        node.FACE_JPEG.update(data=b"x", seq=1)
-        self.addCleanup(lambda: (node.FACE_JPEG.clear(), node.FACE_JPEG.update(saved)))
-        seen = []
-
-        class Wfile:
-            def write(self, b):
-                seen.append(node.FEED_CLIENTS["n"])
-                raise ConnectionAbortedError(10053, "istemci iptal etti")
-
-            def flush(self):
-                pass
-
-        class FakeHandler:
-            path = "/api/feed"
-            wfile = Wfile()
-
-            def send_response(self, *a):
-                pass
-
-            def send_header(self, *a):
-                pass
-
-            def end_headers(self):
-                pass
-
-        node.NodeHandler.do_GET(FakeHandler())
-        self.assertEqual(seen, [1])
-        self.assertEqual(node.FEED_CLIENTS["n"], 0)
 
 
 class TestSuspendedRegistry(ApiBase):
@@ -429,3 +407,4 @@ class TestSuspendedRegistry(ApiBase):
 
 if __name__ == "__main__":
     unittest.main()
+

@@ -207,7 +207,7 @@ class TestVoiceErrorPaths(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             wav = Path(d) / "a.wav"
             wav.write_bytes(b"RIFF")
-            pipe = voice.VoicePipeline(config={**voice.CONFIG, "face_gate": "off"})
+            pipe = voice.VoicePipeline(config=voice.CONFIG)
             out = io.StringIO()
             with mock.patch.object(voice, "make_stt", return_value=self.BoomSTT()), \
                     redirect_stdout(out):
@@ -219,7 +219,7 @@ class TestVoiceErrorPaths(unittest.TestCase):
                          "numpy/sounddevice yok")
     def test_live_stt_load_error_returns_before_mic(self):
         # Model yuklenemezse mikrofon ACILMADAN net mesajla cikilmali.
-        pipe = voice.VoicePipeline(config={**voice.CONFIG, "face_gate": "off"})
+        pipe = voice.VoicePipeline(config=voice.CONFIG)
         out = io.StringIO()
         with mock.patch.object(voice, "make_stt", return_value=self.BoomSTT()), \
                 redirect_stdout(out):
@@ -227,7 +227,7 @@ class TestVoiceErrorPaths(unittest.TestCase):
         self.assertIn("yuklenemedi", out.getvalue())
 
     def test_demo_loop_ctrl_c_exits_cleanly(self):
-        pipe = voice.VoicePipeline(config={**voice.CONFIG, "face_gate": "off"})
+        pipe = voice.VoicePipeline(config=voice.CONFIG)
         with mock.patch("builtins.input", side_effect=KeyboardInterrupt), \
                 redirect_stdout(io.StringIO()):
             voice.demo_loop(pipe)  # KeyboardInterrupt disari sizmamali
@@ -283,7 +283,7 @@ class TestConfirmForwarding(unittest.TestCase):
         self.srv = _LocalServer(_RecordingHandler).start()
         self.addCleanup(self.srv.close)
         self.pipe = voice.VoicePipeline(config={
-            **voice.CONFIG, "face_gate": "off",
+            **voice.CONFIG,
             "hands_api": f"http://127.0.0.1:{self.srv.port}",
             "hands_token": "test-token",
             "confirm_phrases": ["evet", "onayla", "eminim"],
@@ -305,21 +305,11 @@ class TestConfirmForwarding(unittest.TestCase):
     def test_confirm_word_is_not_an_intent(self):
         self.assertIsNone(self.pipe.process_text("onayla"))
 
-    def test_strict_gate_blocks_confirm(self):
-        self.pipe.config["face_gate"] = "strict"
-        with mock.patch.object(voice, "face_role", return_value=None):
-            res = self.pipe.confirm_pending("evet")
-        self.assertEqual(res, {"ok": False, "result": "face_blocked"})
-        self.assertEqual(_RecordingHandler.records, [])
-
 
 class TestHandsDryRun(unittest.TestCase):
     def setUp(self):
         hands.BACKEND = hands.DryRunBackend()
         hands.PENDING_CONFIRM["intent"] = None
-        p = mock.patch.object(hands, "notify_node_agent", lambda *a, **k: None)
-        p.start()
-        self.addCleanup(p.stop)
 
     def _media_intent(self, destructive=False):
         return {"command_id": "mute", "transcript": "sesi kapat",
@@ -438,9 +428,6 @@ class TestHandsServer(unittest.TestCase):
         hands.STOP_EVENT.clear()
         hands.PENDING_CONFIRM["intent"] = None
         hands.BACKEND = hands.DryRunBackend()
-        p = mock.patch.object(hands, "notify_node_agent", lambda *a, **k: None)
-        p.start()
-        self.addCleanup(p.stop)
         self.srv = ThreadingHTTPServer(("127.0.0.1", 0), hands.HandsHandler)
         self.port = self.srv.server_address[1]
         self.thread = threading.Thread(target=hands.run_server, args=(self.srv,),
@@ -536,3 +523,5 @@ class TestSelfNoise(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+

@@ -41,6 +41,7 @@ from typing import Any
 import psutil
 
 import k1_client
+import machine_tts
 
 try:
     from rich import box
@@ -55,7 +56,6 @@ try:
 except Exception:
     RICH = False
 
-RESOURCE_BASE = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent))
 BASE = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
 # Persistent data: survives PyInstaller --clean rebuilds when frozen.
 _DATA_DEFAULT = BASE / "data"
@@ -504,7 +504,7 @@ def _rule_match_event(when, e):
             return False
     return True
 
-def evaluate_rules(rules, *, events, face_role=None, now_dt=None, recent_events=None):
+def evaluate_rules(rules, *, events, now_dt=None, recent_events=None):
     out = []
     now_dt = now_dt or now()
     hr = now_dt.hour
@@ -521,13 +521,6 @@ def evaluate_rules(rules, *, events, face_role=None, now_dt=None, recent_events=
                 ok = a <= hr <= b
             else:
                 ok = hr >= a or hr <= b  # wraps midnight
-        if ok and "face_role" in when:
-            want = str(when["face_role"]).upper()
-            got = str(face_role or "").upper()
-            if want == 'UNKNOWN':
-                ok = got.startswith('UNKNOWN')
-            else:
-                ok = (got == want)
         if ok and "event_kind" in when and "proc_name_regex" not in when and "title_regex" not in when and "kind_prefix" not in when and "severity_in" not in when:
             # simple kind count (backward compat)
             kind = str(when["event_kind"])
@@ -569,42 +562,9 @@ def evaluate_rules(rules, *, events, face_role=None, now_dt=None, recent_events=
             "severity": then.get("severity","medium"),
             "class": then.get("class","PRESENT"),
             "title": then.get("title", r.get("id","rule")),
-            "detail": f"rule={r.get('id')} hour={hr} face_role={face_role} class={then.get('class','PRESENT')}",
-            "meta": {"rule": r.get("id"), "face_role": face_role, "class": then.get("class","PRESENT"), "action": then.get("action")},
+            "detail": f"rule={r.get('id')} hour={hr} class={then.get('class','PRESENT')}",
+            "meta": {"rule": r.get("id"), "class": then.get("class","PRESENT"), "action": then.get("action")},
         })
-    return out
-
-# correlation state
-CORR_STATE = {"last_anomaly_t": 0.0, "last_unknown_face_t": 0.0, "last_emit_t": 0.0}
-
-def evaluate_correlation(*, events, face_role=None, now_ts=None):
-    # 60s correlation: anomaly + unknown face => escalate
-    now_ts = now_ts if now_ts is not None else time.time()
-    out = []
-    try:
-        for e in events:
-            sev = str(e.get('severity','')).lower()
-            kind = str(e.get('kind',''))
-            if sev in ('medium','high','critical') and not kind.startswith('rule_'):
-                CORR_STATE['last_anomaly_t'] = now_ts
-            if kind == 'face_unknown' or str(face_role or '').upper() in ('UNKNOWN','UNKNOWN_STATIC'):
-                if kind == 'face_unknown' or str(face_role or '').upper().startswith('UNKNOWN'):
-                    CORR_STATE['last_unknown_face_t'] = now_ts
-        # face role alone may indicate unknown without explicit event
-        if str(face_role or '').upper().startswith('UNKNOWN'):
-            CORR_STATE['last_unknown_face_t'] = now_ts
-        a = CORR_STATE['last_anomaly_t']; u = CORR_STATE['last_unknown_face_t']
-        if a and u and abs(now_ts - a) <= 60 and abs(now_ts - u) <= 60:
-            if (now_ts - CORR_STATE.get('last_emit_t', 0.0)) >= 30:
-                CORR_STATE['last_emit_t'] = now_ts
-                out.append({
-                    "t": ts(), "kind": "rule_correlation_60s", "severity": "high", "class": "FLAGGED",
-                    "title": "Korelasyon: anomali + UNKNOWN yuz (60s)",
-                    "detail": f"anomaly_age={int(now_ts-a)}s unknown_face_age={int(now_ts-u)}s face_role={face_role}",
-                    "meta": {"rule": "correlation_60s", "face_role": face_role, "class": "FLAGGED"}
-                })
-    except Exception:
-        pass
     return out
 
 def score_events(new_procs, new_listeners, new_remotes, all_procs):
@@ -683,6 +643,22 @@ def ask_brain(question, context, model):
               "Kisa, net, teknik Turkce konus. Risk varsa acikca soyle. Kaniti (pid, isim, ip, port) goster.\n\n"
               "TELEMETRI:\n" + ctx + "\n\nSORU:\n" + str(question) + "\n\nCEVAP:")
     return ollama_generate(prompt, model=model)
+
+CHAT_MODEL = os.environ.get("THEMACHINE_CHAT_MODEL", "llama3.1:latest")
+
+def chat_answer(text, model=None):
+    """Kullanici metnine Turkce sohbet yaniti (yerel Ollama)."""
+    model = model or CHAT_MODEL
+    prompt = ("Sen MACHINE'sin: kullanicinin kendi bilgisayarinda calisan yerel bir operator asistani. "
+              "Kisa, net, samimi Turkce konus. Bilmedigini uydurma. Su an: " + ts() + ".\n\n"
+              "KULLANICI:\n" + str(text) + "\n\nMACHINE:")
+    return ollama_generate(prompt, model=model, timeout=120)
+
+def translate_en(text, model=None):
+    """Caramel-2 yalnizca Ingilizce konustugu icin TTS metnini Ingilizceye cevirir."""
+    model = model or CHAT_MODEL
+    prompt = ("Translate the following Turkish text to English. Output ONLY the translation.\n\n" + str(text))
+    return ollama_generate(prompt, model=model, timeout=120)
 
 # ---------------------------- rendering ----------------------------
 
@@ -916,24 +892,10 @@ def _node_worker(interval):
                         events.extend(dedupe_process_events(etw_main, k1_main)[:50])
                 except Exception:
                     pass
-                # drain unknown-face events (goruntu yok) into main stream
                 try:
-                    with FACE_LOCK:
-                        face_batch = list(FACE_PENDING)
-                        FACE_PENDING.clear()
-                    if face_batch:
-                        events.extend(face_batch[:50])
-                except Exception:
-                    pass
-                try:
-                    with FACE_LOCK:
-                        f0 = (FACE_STATE.get("faces") or [None])[0]
-                        frole = (f0 or {}).get("role") if f0 else None
-                    # relevance v2: rules + 60s correlation
-                    rules_now = evaluate_rules(load_rules(), events=events, face_role=frole, now_dt=now(), recent_events=recent)
+                    # relevance v2: rules
+                    rules_now = evaluate_rules(load_rules(), events=events, now_dt=now(), recent_events=recent)
                     events.extend(rules_now)
-                    corr = evaluate_correlation(events=events, face_role=frole, now_ts=time.time())
-                    events.extend(corr)
                 except Exception:
                     pass
                 recent.extend(events); recent = recent[-200:]
@@ -1237,19 +1199,11 @@ class NodeHandler(BaseHTTPRequestHandler):
                 if r: last = {"t":r[0],"action":r[1],"name":r[2],"result":r[3]}
             except Exception:
                 pass
-            face_ok = bool(FACE_STATE.get('available'))
-            face_enrolled = bool(FACE_STATE.get('admin_enrolled'))
-            face_reason = FACE_STATE.get('reason') or ''
-            face_poses = []
-            try:
-                face_poses = list(_face_load_admin().keys())
-            except Exception:
-                pass
             with ETW_LOCK:
                 etw = {"available": ETW_STATE.get("available"), "reason": ETW_STATE.get("reason"), "count": ETW_STATE.get("count"), "last_t": ETW_STATE.get("last_t"), "session": ETW_STATE.get("session")}
             with K1_LOCK:
                 k1 = {"available": K1_STATE.get("available"), "reason": K1_STATE.get("reason"), "count": K1_STATE.get("count"), "dropped": K1_STATE.get("dropped"), "last_t": K1_STATE.get("last_t")}
-            self._json({"ok": True, "version": VERSION, "uptime_s": int(time.time()-START_TS), "is_admin": is_admin(), "pid": os.getpid(), "log": str(LOG_PATH), "data": str(DATA), "db": str(DB_PATH), "rules_count": len(load_rules()), "face_available": face_ok, "face_admin_enrolled": face_enrolled, "face_reason": face_reason, "face_poses": face_poses, "etw": etw, "k1": k1, "last_action": last, "t": ts()})
+            self._json({"ok": True, "version": VERSION, "uptime_s": int(time.time()-START_TS), "is_admin": is_admin(), "pid": os.getpid(), "log": str(LOG_PATH), "data": str(DATA), "db": str(DB_PATH), "rules_count": len(load_rules()), "etw": etw, "k1": k1, "last_action": last, "t": ts()})
         elif self.path.startswith("/api/autostart"):
             self._json(autostart_status())
         elif self.path.startswith("/api/rules"):
@@ -1277,58 +1231,67 @@ class NodeHandler(BaseHTTPRequestHandler):
                 except Exception as e:
                     self._json({"error": str(e)}, 500); return
             self._json({"path": str(LOG_PATH), "count": len(lines), "lines": lines})
-        elif self.path.startswith("/api/face"):
-            with FACE_LOCK:
-                face = dict(FACE_STATE)
-            self._json(face)
-        elif self.path.startswith("/api/agent-state"):
-            self._json({"active": bool(_agent_active()), "until": AGENT_STATE.get("until", 0),
-                        "agent_pids": sorted(_agent_pids())})
-        elif self.path.startswith("/api/feed"):
-            self.send_response(200)
-            self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.end_headers()
-            last_seq = -1
-            with FACE_LOCK:
-                FEED_CLIENTS["n"] += 1
-            try:
-                while True:
-                    with FACE_LOCK:
-                        data, seq = FACE_JPEG.get("data"), FACE_JPEG.get("seq", 0)
-                    if data and seq != last_seq:
-                        last_seq = seq
-                        self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " + str(len(data)).encode() + b"\r\n\r\n" + data + b"\r\n")
-                        self.wfile.flush()
-                    time.sleep(0.03)
-            except ConnectionError:  # BrokenPipe/Reset/Aborted (Windows 10053 dahil)
-                pass
-            finally:
-                with FACE_LOCK:
-                    FEED_CLIENTS["n"] -= 1
-            return
+        elif self.path.startswith("/api/speak"):
+            self._json({"available": machine_tts.available(), "voice": machine_tts.DEFAULT_VOICE})
         else:
             self._json({"error": "not found"}, 404)
     def do_POST(self):
-        if self.path.startswith("/api/agent-state"):
-            try:
-                ln = int(self.headers.get("Content-Length") or 0)
-                body = json.loads(self.rfile.read(ln).decode() or "{}")
-                secs = max(0, min(int(body.get("seconds", 120)), 3600))
-                AGENT_STATE["active"] = bool(body.get("active"))
-                AGENT_STATE["until"] = time.time() + secs
-                log_line(f"agent-state active={AGENT_STATE['active']} for {secs}s")
-                self._json({"ok": True, "active": bool(_agent_active())})
-            except Exception as e:
-                self._json({"error": str(e)}, 400)
-            return
         if self.path.startswith("/api/autostart"):
             try:
                 ln = int(self.headers.get("Content-Length") or 0)
                 body = json.loads(self.rfile.read(ln).decode() or "{}")
                 enabled = bool(body.get("enabled"))
                 self._json({"ok": True, **set_autostart(enabled)})
+            except Exception as e:
+                self._json({"error": str(e)}, 400)
+            return
+        if self.path.startswith("/api/chat"):
+            try:
+                ln = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(ln).decode() or "{}")
+                text = str(body.get("text") or "").strip()[:2000]
+                if not text:
+                    self._json({"ok": False, "error": "metin bos"}, 400)
+                    return
+                answer = chat_answer(text)
+                spoken = ""
+                speak_queued = False
+                if body.get("speak", True) and answer and machine_tts.available():
+                    try:
+                        spoken = translate_en(answer) or ""
+                    except Exception:
+                        spoken = ""
+                    src = spoken or answer
+                    def _say(s=src):
+                        try:
+                            machine_tts.speak(s, play=True)
+                        except Exception as e:
+                            log_line(f"tts hata: {e}")
+                    threading.Thread(target=_say, daemon=True).start()
+                    speak_queued = True
+                self._json({"ok": True, "answer": answer, "spoken": spoken,
+                            "speak_queued": speak_queued, "model": CHAT_MODEL})
+            except Exception as e:
+                self._json({"ok": False, "error": str(e)}, 400)
+            return
+        if self.path.startswith("/api/speak"):
+            try:
+                ln = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(ln).decode() or "{}")
+                text = str(body.get("text") or "").strip()[:600]
+                if not text:
+                    self._json({"ok": False, "error": "metin bos"}, 400)
+                    return
+                if not machine_tts.available():
+                    self._json({"ok": False, "available": False, "error": "TTS kurulu degil (.tts/venv veya agirliklar yok)"})
+                    return
+                def _say():
+                    try:
+                        machine_tts.speak(text, play=True)
+                    except Exception as e:
+                        log_line(f"tts hata: {e}")
+                threading.Thread(target=_say, daemon=True).start()
+                self._json({"ok": True, "queued": True, "available": True})
             except Exception as e:
                 self._json({"error": str(e)}, 400)
             return
@@ -1404,8 +1367,6 @@ class NodeHandler(BaseHTTPRequestHandler):
 def cmd_serve(args):
     worker = threading.Thread(target=_node_worker, args=(max(2, int(args.interval)),), daemon=True)
     worker.start()
-    face_worker = threading.Thread(target=_face_worker, daemon=True)
-    face_worker.start()
     etw_worker = threading.Thread(target=_etw_worker, daemon=True)
     etw_worker.start()
     k1_worker = threading.Thread(target=_k1_worker, daemon=True)
@@ -1418,17 +1379,7 @@ def cmd_serve(args):
     except KeyboardInterrupt:
         print("\nMACHINE NODE API durduruldu.")
 
-# ---------------------------- face telemetry (MediaPipe) ----------------------------
-
-FACE_MODEL = RESOURCE_BASE / "models" / "face_landmarker.task"
-ADMIN_TEMPLATE_PATH = BASE / "admin_template.json"
-FACE_STATE = {"available": False, "reason": "baslatilmadi", "faces": [], "landmarks": [], "fps": 0, "t": None, "admin_enrolled": False, "liveness": None}
-# Voice/hands katmani aktifken face dongusunu yavaslat + kendi PID gurultusunu bastir.
-AGENT_STATE = {"active": False, "until": 0.0}
 AGENT_PIDS_FILE = BASE / "data" / "agent_pids.json"
-
-def _agent_active():
-    return AGENT_STATE.get("active") and time.time() < AGENT_STATE.get("until", 0)
 
 def _agent_pids():
     try:
@@ -1437,297 +1388,6 @@ def _agent_pids():
     except Exception:
         pass
     return set()
-FACE_LOCK = threading.Lock()
-FACE_JPEG = {"data": None, "seq": 0}
-FEED_CLIENTS = {"n": 0}  # aktif MJPEG izleyici sayisi (bosa JPEG uretimini onlemek icin)
-FACE_PENDING = []  # unknown-face events (no image) drained by node worker
-FACE_MATCH_THRESHOLD = 0.15
-
-def _face_fail(reason):
-    with FACE_LOCK:
-        FACE_STATE.update({"available": False, "reason": reason, "faces": [], "landmarks": [], "t": ts()})
-
-def _bs_scores(cats):
-    out = {}
-    try:
-        for c in cats:
-            out[c.category_name] = float(c.score)
-    except Exception:
-        pass
-    return out
-
-FACE_RATIO_IDS = [33, 133, 362, 263, 168, 1, 94, 10, 105, 336, 55, 285]
-
-def _face_print(lm, yaw_deg=0.0):
-    import math as _m
-    pts = [(p.x, p.y) for p in lm]
-    cyaw = _m.cos(_m.radians(yaw_deg))
-    if cyaw < 0.5:
-        cyaw = 0.5
-    cx = (pts[33][0] + pts[263][0]) / 2
-    pts = [(cx + (x - cx) / cyaw, y) for x, y in pts]
-    base = max(1e-6, _m.hypot(pts[33][0] - pts[263][0], pts[33][1] - pts[263][1]))
-    sel = [pts[i] for i in FACE_RATIO_IDS]
-    vec = []
-    for a in range(len(sel)):
-        for b in range(a + 1, len(sel)):
-            d = _m.hypot(sel[a][0] - sel[b][0], sel[a][1] - sel[b][1]) / base
-            vec.append(round(d, 5))
-    return vec
-
-def _print_dist(a, b):
-    n = min(len(a), len(b))
-    if n == 0:
-        return 9.99
-    s = 0.0
-    for i in range(n):
-        d = a[i] - b[i]
-        s += d * d
-    return (s / n) ** 0.5
-
-def _face_load_admin():
-    # returns dict: {"front": [...], "left": [...], "right": [...]} (any subset)
-    if not ADMIN_TEMPLATE_PATH.exists():
-        return {}
-    try:
-        data = json.loads(ADMIN_TEMPLATE_PATH.read_text(encoding="utf-8"))
-    except Exception:
-        return {}
-    if isinstance(data.get("prints"), dict):
-        return {k:v for k,v in data["prints"].items() if isinstance(v, list) and v}
-    if isinstance(data.get("print"), list):
-        return {"front": data["print"]}
-    return {}
-
-def _face_save_admin(prints: dict):
-    ADMIN_TEMPLATE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    ADMIN_TEMPLATE_PATH.write_text(json.dumps({"prints": prints, "version": 3, "updated_at": ts()}, ensure_ascii=False), encoding="utf-8")
-
-def _face_match(vec, prints: dict):
-    best = 9.99
-    best_pose = None
-    for pose, ref in (prints or {}).items():
-        d = _print_dist(vec, ref)
-        if d < best:
-            best = d; best_pose = pose
-    return best, best_pose
-
-def _face_worker():
-    try:
-        import cv2
-        import mediapipe as mp
-        from mediapipe.tasks.python import vision
-        from mediapipe.tasks.python.core.base_options import BaseOptions
-    except Exception as e:
-        _face_fail(f"kutuphane yok: {e}")
-        return
-    if not FACE_MODEL.exists():
-        _face_fail("model dosyasi yok: models/face_landmarker.task")
-        return
-    cap = cv2.VideoCapture(0, cv2.CAP_DSHOW)
-    if not cap.isOpened():
-        _face_fail("kamera acilamadi (0)")
-        return
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-    # Kamera okumasi ayri thread'de: surekli EN YENI kareyi tutar. Boylece isleme
-    # yavassa kuyruk birikip gecikme artmaz (cap.read bloklar, grab dongusu degil).
-    latest = {"frame": None, "seq": 0}
-    latest_lock = threading.Lock()
-
-    def _camera_reader():
-        while True:
-            ok, frame = cap.read()
-            if not ok:
-                time.sleep(0.05)
-                continue
-            with latest_lock:
-                latest["frame"] = frame
-                latest["seq"] += 1
-
-    threading.Thread(target=_camera_reader, daemon=True, name="face-cam").start()
-    try:
-        opts = vision.FaceLandmarkerOptions(
-            base_options=BaseOptions(model_asset_path=str(FACE_MODEL)),
-            running_mode=vision.RunningMode.VIDEO,
-            num_faces=1,
-            output_face_blendshapes=True,
-            output_facial_transformation_matrixes=True,
-        )
-        landmarker = vision.FaceLandmarker.create_from_options(opts)
-    except Exception as e:
-        cap.release()
-        _face_fail(f"landmarker acilamadi: {e}")
-        return
-    import math as _math
-    admin_prints = _face_load_admin()
-    enroll_buf = {"front": [], "left": [], "right": []}
-    last_ms = 0
-    fps_ema = 0.0
-    track_seq = 0
-    first_seen = ts()
-    last_present_t = 0.0
-    blinks = []
-    prev_blink = False
-    motion_yaw = []
-    motion_pitch = []
-    last_unknown_event_t = 0.0
-    frame_n = 0
-    last_frame_t = time.time()
-    while True:
-        with latest_lock:
-            frame = latest["frame"]
-            latest["frame"] = None
-        if frame is None:
-            if time.time() - last_frame_t > 8.0:
-                _face_fail("kamera kare vermiyor (8s) - kamera kapali veya baska uygulamada")
-            time.sleep(0.01)
-            continue
-        last_frame_t = time.time()
-        t0 = time.time()
-        now_ms = int(t0 * 1000)
-        last_ms = max(last_ms + 1, now_ms)
-        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        faces = []
-        landmarks_ds = []
-        res = None
-        try:
-            mp_img = mp.Image(mp.ImageFormat.SRGB, rgb)
-            res = landmarker.detect_for_video(mp_img, last_ms)
-        except Exception:
-            res = None
-        if res is not None and getattr(res, "face_landmarks", None):
-            lm = res.face_landmarks[0]
-            xs = [p.x for p in lm]; ys = [p.y for p in lm]
-            x0 = clamp01(min(xs)); x1 = clamp01(max(xs)); y0 = clamp01(min(ys)); y1 = clamp01(max(ys))
-            if t0 - last_present_t > 4.0:
-                track_seq += 1
-                first_seen = ts()
-                blinks = []
-                prev_blink = False
-                motion_yaw = []
-                motion_pitch = []
-            last_present_t = t0
-            bs = _bs_scores(res.face_blendshapes[0]) if getattr(res, "face_blendshapes", None) else {}
-            blink_now = max(bs.get("eyeBlinkLeft", 0.0), bs.get("eyeBlinkRight", 0.0)) > 0.5
-            if blink_now and not prev_blink:
-                blinks.append(t0)
-            prev_blink = blink_now
-            blinks = [b for b in blinks if t0 - b < 60.0]
-            yaw = pitch = roll = 0.0
-            try:
-                mats = getattr(res, "facial_transformation_matrixes", None) or getattr(res, "facial_transformation_matrices", None)
-                m = mats[0]
-                yaw = _math.degrees(_math.atan2(m[2][0], m[2][2]))
-                pitch = _math.degrees(_math.atan2(-m[2][1], m[2][2]))
-                roll = _math.degrees(_math.atan2(m[1][0], m[0][0]))
-            except Exception:
-                pass
-            motion_yaw.append(yaw); motion_pitch.append(pitch)
-            if len(motion_yaw) > 60: motion_yaw = motion_yaw[-60:]
-            if len(motion_pitch) > 60: motion_pitch = motion_pitch[-60:]
-            yaw_range = (max(motion_yaw)-min(motion_yaw)) if motion_yaw else 0.0
-            pitch_range = (max(motion_pitch)-min(motion_pitch)) if motion_pitch else 0.0
-            liveness_ok = (len(blinks) >= 1) or (yaw_range >= 4.0) or (pitch_range >= 3.0)
-            liveness = {"ok": bool(liveness_ok), "blinks_60s": len(blinks), "yaw_range": round(yaw_range,2), "pitch_range": round(pitch_range,2)}
-            up = (bs.get("eyeLookUpLeft", 0) + bs.get("eyeLookUpRight", 0)) / 2
-            down = (bs.get("eyeLookDownLeft", 0) + bs.get("eyeLookDownRight", 0)) / 2
-            left_g = (bs.get("eyeLookOutLeft", 0) + bs.get("eyeLookInRight", 0)) / 2
-            right_g = (bs.get("eyeLookInLeft", 0) + bs.get("eyeLookOutRight", 0)) / 2
-            gaze_map = {"UP": up, "DOWN": down, "LEFT": left_g, "RIGHT": right_g}
-            gaze = max(gaze_map, key=gaze_map.get) if max(gaze_map.values()) > 0.3 else "CENTER"
-            smile = (bs.get("mouthSmileLeft", 0) + bs.get("mouthSmileRight", 0)) / 2
-            if bs.get("jawOpen", 0) > 0.55:
-                expr = "OPEN"
-            elif bs.get("browInnerUp", 0) > 0.5:
-                expr = "CONCERNED"
-            elif smile > 0.45:
-                expr = "SMILING"
-            elif bs.get("browOuterUpLeft", 0) > 0.4 or bs.get("browOuterUpRight", 0) > 0.4:
-                expr = "ALERT"
-            else:
-                expr = "NEUTRAL"
-            vec = _face_print(lm, yaw)
-            just_enrolled = False
-            match_dist = 0.0
-            match_pose = None
-            if not admin_prints.get("front"):
-                if abs(yaw) <= 12.0:
-                    enroll_buf["front"].append(vec)
-                if len(enroll_buf["front"]) >= 15:
-                    admin_prints["front"] = [round(sorted(col)[len(col) // 2], 5) for col in zip(*enroll_buf["front"])]
-                    just_enrolled = True
-                    role = "ADMIN"
-                    match_dist = 0.0
-                    match_pose = "front"
-                    try:
-                        _face_save_admin(admin_prints)
-                    except Exception:
-                        pass
-                else:
-                    role = "ENROLLING"
-                    match_dist = 0.0
-            else:
-                match_dist, match_pose = _face_match(vec, admin_prints)
-                # opportunistic side-pose enrollment for existing admin (improves robustness)
-                if match_dist < (FACE_MATCH_THRESHOLD * 0.8) and liveness_ok:
-                    pose = "left" if yaw <= -18 else "right" if yaw >= 18 else None
-                    if pose and pose not in admin_prints:
-                        enroll_buf[pose].append(vec)
-                        if len(enroll_buf[pose]) >= 10:
-                            admin_prints[pose] = [round(sorted(col)[len(col) // 2], 5) for col in zip(*enroll_buf[pose])]
-                            try:
-                                _face_save_admin(admin_prints)
-                                log_line(f"face: admin side-pose enrolled {pose}")
-                            except Exception:
-                                pass
-                role = "ADMIN" if match_dist < FACE_MATCH_THRESHOLD else "UNKNOWN"
-                # anti-photo soft gate: strong match but clearly static for long period -> keep UNKNOWN
-                if role == "ADMIN" and (not liveness_ok) and len(motion_yaw) >= 45:
-                    role = "UNKNOWN_STATIC"
-                # unknown event (no image stored)
-                if role in ("UNKNOWN", "UNKNOWN_STATIC") and (t0 - last_unknown_event_t) > 20.0:
-                    last_unknown_event_t = t0
-                    with FACE_LOCK:
-                        FACE_PENDING.append({
-                            "t": ts(), "kind": "face_unknown", "severity": "medium",
-                            "title": "FACE UNKNOWN",
-                            "detail": f"dist={match_dist:.4f} yaw={yaw:.1f} pitch={pitch:.1f} role={role} liveness={int(liveness_ok)}",
-                            "meta": {"dist": round(match_dist,4), "yaw": round(yaw,1), "pitch": round(pitch,1), "liveness": liveness, "role": role}
-                        })
-                        if len(FACE_PENDING) > 100:
-                            del FACE_PENDING[:len(FACE_PENDING)-100]
-            faces = [{
-                "x": round(x0, 4), "y": round(y0, 4), "w": round(x1 - x0, 4), "h": round(y1 - y0, 4),
-                "role": role, "match_dist": round(match_dist, 4), "match_pose": match_pose, "just_enrolled": just_enrolled,
-                "yaw": round(yaw, 1), "pitch": round(pitch, 1), "roll": round(roll, 1),
-                "gaze": gaze, "expression": expr,
-                "jaw": round(bs.get("jawOpen", 0.0), 3), "smile": round(smile, 3),
-                "blink_rate": len(blinks),
-                "track_id": f"TRK-{track_seq:04d}", "first_seen": first_seen,
-                "liveness": liveness, "threshold": FACE_MATCH_THRESHOLD,
-            }]
-            landmarks_ds = [[round(lm[i].x, 4), round(lm[i].y, 4)] for i in range(0, len(lm), 6)]
-        dt = time.time() - t0
-        if dt > 0:
-            fps_ema = fps_ema * 0.9 + (1.0 / dt) * 0.1
-        # Ajan aktifken: JPEG'i her 3 karede bir uret, donguyu ~12 FPS'e cek.
-        agent_on = _agent_active()
-        frame_n += 1
-        ok2, buf = (False, None)
-        if FEED_CLIENTS["n"] > 0 and (not agent_on or frame_n % 3 == 0):
-            ok2, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 72])
-        with FACE_LOCK:
-            FACE_STATE.update({"available": True, "reason": "", "faces": faces, "landmarks": landmarks_ds, "fps": round(min(fps_ema, 120.0), 1), "t": ts(), "admin_enrolled": bool(admin_prints.get("front"))})
-            if ok2:
-                FACE_JPEG["data"] = buf.tobytes()
-                FACE_JPEG["seq"] += 1
-        target_dt = 0.083 if agent_on else 0.033
-        if dt < target_dt:
-            time.sleep(target_dt - dt)
-
-def clamp01(v):
-    return 0.0 if v < 0.0 else 1.0 if v > 1.0 else float(v)
 
 def cmd_events(args):
     con = db()

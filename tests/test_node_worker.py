@@ -1,4 +1,4 @@
-"""Node worker dongusu testleri: ETW/K1/FACE bekleyen olaylarin ana akisa alinmasi.
+"""Node worker dongusu testleri: ETW/K1 bekleyen olaylarin ana akisa alinmasi.
 
 _Node_worker gercek dongudur; toplayicilar ve depolama mock'lanir, dongu
 ucuncu turda SystemExit ile durdurulur (except Exception bunu yakalamaz).
@@ -39,13 +39,7 @@ class TestWorkerDrains(unittest.TestCase):
                   "severity": "low", "title": "etw", "detail": "", "meta": {"pid": 111}}
         k1_ev = {"t": "2026-12-19 09:10:01 +0300", "kind": "k1_process_create",
                  "severity": "low", "title": "k1", "detail": "", "meta": {"pid": 222}}
-        face_ev = {"t": "2026-12-19 09:10:02 +0300", "kind": "face_unknown",
-                   "severity": "medium", "title": "face", "detail": "", "meta": {}}
 
-        with node.FACE_LOCK:
-            saved_faces = list(node.FACE_PENDING)
-            node.FACE_PENDING.clear()
-            node.FACE_PENDING.append(face_ev)
         with node.ETW_LOCK:
             node.ETW_PENDING.append(etw_ev)
         with node.K1_LOCK:
@@ -63,16 +57,12 @@ class TestWorkerDrains(unittest.TestCase):
                 list_startup_entries=lambda: [],
                 load_rules=lambda: [],
                 evaluate_rules=lambda *a, **k: [],
-                evaluate_correlation=lambda *a, **k: [],
             ):
                 th = threading.Thread(target=node._node_worker, args=(0.01,), daemon=True)
                 th.start()
                 th.join(timeout=10)
                 self.assertFalse(th.is_alive(), "worker dongusu durdurulamadi")
         finally:
-            with node.FACE_LOCK:
-                node.FACE_PENDING.clear()
-                node.FACE_PENDING.extend(saved_faces)
             with node.ETW_LOCK:
                 node.ETW_PENDING.clear()
             with node.K1_LOCK:
@@ -81,10 +71,8 @@ class TestWorkerDrains(unittest.TestCase):
         kinds = [e["kind"] for e in stored]
         self.assertIn("etw_processstart", kinds)
         self.assertIn("k1_process_create", kinds)
-        self.assertIn("face_unknown", kinds)
-        with node.FACE_LOCK:
-            self.assertEqual(node.FACE_PENDING, [])
 
 
 if __name__ == "__main__":
     unittest.main()
+

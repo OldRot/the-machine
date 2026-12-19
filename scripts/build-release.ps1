@@ -14,8 +14,7 @@ Remove-Item -Recurse -Force .\build -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force .\dist\TheMachine -ErrorAction SilentlyContinue
 
 & $Python $PyVer -m PyInstaller --noconfirm --clean --onedir --windowed --name TheMachine `
-  --collect-all mediapipe --collect-all cv2 `
-  --add-data "models;models" --add-data "frontend;frontend" `
+  --add-data "frontend;frontend" `
   machine_app.py
 if ($LASTEXITCODE -ne 0) { throw "pyinstaller failed" }
 

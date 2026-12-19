@@ -38,11 +38,6 @@ class TestEvaluateRules(unittest.TestCase):
         self.assertTrue(node.evaluate_rules([r], events=[], now_dt=_now(1)))
         self.assertFalse(node.evaluate_rules([r], events=[], now_dt=_now(12)))
 
-    def test_face_role_unknown_prefix(self):
-        r = _rule(when={"face_role": "UNKNOWN"})
-        self.assertTrue(node.evaluate_rules([r], events=[], face_role="UNKNOWN_STATIC"))
-        self.assertFalse(node.evaluate_rules([r], events=[], face_role="ADMIN"))
-
     def test_event_kind_min_count(self):
         r = _rule(when={"event_kind": "anomaly", "min_count": 2})
         one = [{"kind": "anomaly"}]
@@ -95,38 +90,6 @@ class TestWindowFiltering(unittest.TestCase):
     def test_window_keeps_unparsable_event(self):
         weird = [{"kind": "anomaly", "t": "bozuk"}]
         self.assertEqual(len(node.evaluate_rules([self._rule()], events=weird, now_dt=self.NOW)), 1)
-
-
-class TestEvaluateCorrelation(unittest.TestCase):
-
-    def setUp(self):
-        node.CORR_STATE.update(last_anomaly_t=0.0, last_unknown_face_t=0.0, last_emit_t=0.0)
-
-    def test_anomaly_plus_unknown_face_flagged(self):
-        events = [{"kind": "anomaly", "severity": "high"}]
-        out = node.evaluate_correlation(events=events, face_role="UNKNOWN", now_ts=1000.0)
-        self.assertEqual(len(out), 1)
-        self.assertEqual(out[0]["kind"], "rule_correlation_60s")
-        self.assertEqual(out[0]["class"], "FLAGGED")
-
-    def test_no_unknown_face_no_flag(self):
-        events = [{"kind": "anomaly", "severity": "high"}]
-        self.assertEqual(node.evaluate_correlation(events=events, face_role="ADMIN", now_ts=1000.0), [])
-
-    def test_emit_throttled_30s(self):
-        events = [{"kind": "anomaly", "severity": "high"}]
-        node.evaluate_correlation(events=events, face_role="UNKNOWN", now_ts=1000.0)
-        # ayni olaylar 10 sn sonra tekrar gelirse yeniden uretmez
-        self.assertEqual(node.evaluate_correlation(events=events, face_role="UNKNOWN", now_ts=1010.0), [])
-        # 30 sn sonra uretebilir
-        self.assertEqual(len(node.evaluate_correlation(events=[], face_role="UNKNOWN", now_ts=1035.0)), 1)
-
-    def test_old_anomaly_expires(self):
-        events = [{"kind": "anomaly", "severity": "high"}]
-        node.evaluate_correlation(events=events, face_role="UNKNOWN", now_ts=1000.0)
-        node.CORR_STATE["last_emit_t"] = 0.0
-        # anomali 61+ sn once kaldi: pencere disi
-        self.assertEqual(node.evaluate_correlation(events=[], face_role="UNKNOWN", now_ts=1070.0), [])
 
 
 class TestEtwParseLine(unittest.TestCase):

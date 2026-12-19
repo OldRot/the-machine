@@ -1,16 +1,17 @@
 # THE MACHINE - Yol Haritası (güncel)
 
 > Local, Person of Interest-inspired observation node for your own computer.
-> İlkeler: gerçek ölçüm (simülasyon yok) · localhost-only · kamera görüntüleri diske yazılmaz · yüz şablonu yerel · her faz kanıtla kapanır.
+> İlkeler: gerçek ölçüm (simülasyon yok) · localhost-only · her faz kanıtla kapanır.
 
 ## Mevcut durum (v0.3.1)
 
 - **Telemetri:** psutil süreç/port/bağlantı/CPU/RAM/disk + anomali skoru + SQLite geçmişi.
-- **Yüz v2:** MediaPipe 478 landmark, yaw/pitch/roll/gaze/expression/blink; ADMIN şablonu front + fırsatçı yan pozlar; liveness (blink/mikro hareket); UNKNOWN/UNKNOWN_STATIC; görüntü saklanmaz, sadece metadata/olay.
-- **Kontrol:** `/api/health`, `/api/state`, `/api/action` (suspend/resume/terminate/kill/priority), `/api/audit`, `/api/rules`, `/api/processes`, `/api/log`, `/api/autostart`, `/api/elevate`, `/api/admin_status`.
-- **Relevance v2:** rules.json v2 (saat aralığı, rol, event_kind/prefix/regex, min_count/window_s, class/action). 60 sn korelasyon: anomali + UNKNOWN yüz => FLAGGED.
+- **Kontrol:** `/api/health`, `/api/state`, `/api/action` (suspend/resume/terminate/kill/priority), `/api/audit`, `/api/rules`, `/api/processes`, `/api/log`, `/api/autostart`, `/api/elevate`, `/api/admin_status`, `/api/speak`.
+- **Ses çıkışı:** `machine_tts.py` (Caramel-2, `caramel-2-female`) + `/api/speak`; kurulum yoksa pasif.
+- **Relevance v2:** rules.json v2 (saat aralığı, event_kind/prefix/regex, min_count/window_s, class/action).
 - **K0 ETW (admin-only, best-effort):** Kernel-Process ETW session parse/restart/backoff; olaylar ana event akışına drain edilir. Admin değilken reason görünür, user-mode çalışmaya devam eder.
 - **Kalıcı veri:** `%LOCALAPPDATA%\TheMachine\data` (DB/log/çalışma verisi). Dist exe güncellenir, veri korunur.
+- **Kamera/yüz katmanı KALDIRILDI (2026-12-19):** kamera, MediaPipe yüz algılama, yüz kapısı ve MJPEG akışı projeden tamamen çıkarıldı.
 
 Kanıt (son): commitler `496b949` (K0), `01cdf70` (Faz2 UI), `0221e01` (Faz3 yüz v2), `b829b94` (Faz4 relevance v2), `py_compile` PASS; kural senaryoları S1-S6 PASS.
 
@@ -23,22 +24,18 @@ Kanıt (son): commitler `496b949` (K0), `01cdf70` (Faz2 UI), `0221e01` (Faz3 yü
 
 ## Faz 2 - Aksiyon v2 güvenli kontrol (v0.2.x) [KISMEN TAMAM]
 - [x] suspend/resume/terminate/kill/priority API + audit DB.
-- [x] UI butonları + admin gate + terminate onayı.
+- [x] UI butonları + terminate onayı.
+- [x] Askıya alınan süreçler görünümü / geri alma akışı.
 - [ ] Audit paneli (UI'da son aksiyonlar/filtre).
-- [ ] Askıya alınan süreçler görünümü / geri alma akışı.
 - [ ] Kritik süreç koruma listesinin genişletilmiş doğrulaması.
 
-## Faz 3 - Yüz v2 güvenilir ADMIN kapısı (v0.3) [KISMEN TAMAM]
-- [x] Front + yan poz şablonları (fırsatçı kayıt).
-- [x] Liveness sinyali (blink/yaw/pitch).
-- [x] UNKNOWN/UNKNOWN_STATIC olay kaydı (görüntüsüz).
-- [ ] Eşik kalibrasyon aracı / debug hist.
-- [ ] Canlı yanlış-kabul/yanlış-red doğrulaması.
+## Faz 3 - Yüz v2 güvenilir ADMIN kapısı [KALDIRILDI]
+- Kamera/yüz katmanı 2026-12-19'da projeden tamamen çıkarıldı (kullanıcı kararı).
+- Yerine geçen koruma işi: API tarafında köken (Origin) denetimi ve CORS daraltması - Faz 2'ye taşındı.
 
 ## Faz 4 - Relevance v2 kural/bağlam (v0.3) [KISMEN TAMAM]
 - [x] Rule schema v2 + window/min_count.
-- [x] Gece vardiyası UNKNOWN kuralı.
-- [x] 60 sn korelasyon (anomali + UNKNOWN yüz).
+- [x] Kural motoru (saat aralığı, kind/prefix/regex, severity, min_count/window_s).
 - [ ] Olay sınıfı (PRESENT/RELEVANT/FLAGGED) UI özeti.
 - [ ] Canlı senaryo kanıtları (log/state ekran görüntüsü).
 

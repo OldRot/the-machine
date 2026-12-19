@@ -12,7 +12,7 @@ hata + dry-run/fake geri düşüşü üretiyor.
 | `voice_core.py` | Çekirdek: TR normalizasyon, fuzzy komut eşleme, güven kapısı, self-noise kaydı, JSONL audit |
 | `commands.json` | Sesli komut kalıpları (`{arg}` yakalama + `destructive` onay bayrağı) |
 | `voice_config.json` | Backend/model/eşik ayarları (token buraya) |
-| `machine_voice.py` | Ayrı süreç: STT zinciri + yüz kapısı + hands'e intent gönderme |
+| `machine_voice.py` | Ayrı süreç: STT zinciri + hands'e intent gönderme |
 | `machine_hands.py` | Ayrı süreç (elevated): UIA executor, her eylemi **geri okuyarak doğrular** |
 | `TheMachine-Voice-Baslat.cmd` | Demo başlatıcı (metin girişi) |
 | `TheMachine-Hands-Baslat.cmd` | Hands başlatıcı (kendini yönetici yapar) |
@@ -20,19 +20,19 @@ hata + dry-run/fake geri düşüşü üretiyor.
 
 ## `machine_node.py` entegrasyonu (minimal dokunuş)
 
-1. `AGENT_STATE` + `_agent_active()` + `_agent_pids()` yardımcıları.
-2. `GET/POST /api/agent-state` — hands katmanı görev başında `active:true`
-   gönderir; node face döngüsünü 30→~12 FPS'e çeker, JPEG'i her 3 karede
-   bire indirir.
-3. ETW worker: `data/agent_pids.json`'daki PID'ler `self` olarak işaretlenir
-   ve ana olay akışına (kurallar tetiklenmesin diye) **eklenmez**.
+1. `data/agent_pids.json` (SelfNoiseRegistry) - ajanın kendi başlattığı PID'ler ETW/K1
+   ana olay akışına **eklenmez** (kendi eylemleri kural tetiklemesin).
+2. Ses çıkışı: `POST /api/speak` (metin) -> `machine_tts` worker -> wav çalınır;
+   `GET /api/speak` kurulum durumunu döner. Kurulum yoksa pasif.
 
 ## Zincir
 
 ```
 mic ─> wake word ─> VAD ─> faster-whisper-turbo ─> güven kapısı
-    ─> commands.json fuzzy ─> yüz kapısı (ADMIN?) ─> hands (UIA, doğrula)
+    ─> commands.json fuzzy ─> hands (UIA, doğrula)
     ─> audit (data/voice_audit.jsonl)
+
+metin ─> /api/speak ─> caramel-2 worker ─> wav ─> hoparlör
 ```
 
 Kural: düşük STT güveni → eylem yok, tekrar iste. Destructive komut →
@@ -78,5 +78,5 @@ NOT: faster-whisper modeli yerelde yoksa ilk yuklemede indirebilir; bilincli cal
 ## Bilinen sınırlar
 
 - Gerçek mikrofon/PTT akışı ve Silero VAD ONNX yolu canlı denenmedi; UIA eylemleri canlı pencerede test edilmedi; faster-whisper çıkarımı model indirmemek için yüklenmedi.
-- FaceLandmarker CPU delegate ile çalışıyor; bu bilinçli (VRAM'i modele bırakmak için).
 - Hands elevated çalışmalı; voice normal seviyede kalıp intent gönderir (UIPI).
+

@@ -5,7 +5,7 @@ Her faz/sürüm için:
 - [ ] Sürüm numarası güncel (`machine_node.py` VERSION)
 - [ ] `rules.json` / `admin_template.json` dist içine kopyalandı
 - [ ] PyInstaller build tamamlandı (dist/TheMachine/TheMachine.exe)
-- [ ] Smoke: exe açılıyor, `/api/health` dönüyor, kamera/telemetri paneli yükleniyor
+- [ ] Smoke: exe açılıyor, `/api/health` dönüyor, telemetri paneli yükleniyor
 - [ ] Kritik kanıt: ilgili fazın PASS senaryosu/log'u kaydedildi
 - [ ] `git status` temiz (sadece istenen dosyalar commitlendi)
 - [ ] Commit + push (`main`)

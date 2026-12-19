@@ -7,11 +7,6 @@ degilse `--demo` modu metin girisiyle ucundan uca calisir (test icin).
 Kullanim:
     python machine_voice.py --demo          # metin yaz, intent uretilsin
     python machine_voice.py                 # gercek mikrofon zinciri (opsiyonel bagimliliklar)
-
-face_gate: her intent'ten once node API'den /api/face okur.
-  warn   -> ADMIN degilse sadece audit'e yaz, yine de gonder
-  strict -> ADMIN degilse gonderme
-  off    -> sorma
 """
 import argparse
 import json
@@ -28,6 +23,28 @@ from voice_core import (AuditWriter, CommandBook, gate_intent, load_config,  # n
 CONFIG = load_config()
 AUDIT = AuditWriter()
 BOOK = CommandBook()
+
+
+def chat_turn(text):
+    """Sohbet turu: node /api/chat (Turkce yanit; TTS Ingilizce seslendirir)."""
+    body = json.dumps({"text": text, "speak": True}).encode()
+    req = urllib.request.Request(
+        CONFIG["node_api"] + "/api/chat", data=body,
+        headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=180) as r:
+        return json.loads(r.read())
+
+
+def print_chat(text):
+    try:
+        res = chat_turn(text)
+    except Exception as e:
+        print(f"[voice] sohbet yaniti alinamadi ({e})", flush=True)
+        return
+    if res.get("ok"):
+        print(f"[voice] MACHINE> {res.get('answer','')}", flush=True)
+    else:
+        print(f"[voice] sohbet hatasi: {res.get('error','?')}", flush=True)
 
 
 # ------------------------------------------------------------------ STT
@@ -94,32 +111,6 @@ def make_stt():
         return FakeSTT()
 
 
-# ------------------------------------------------------------------ yuz kapisi
-def face_role():
-    """Node API'den /api/face; erisilemezse None."""
-    try:
-        with urllib.request.urlopen(CONFIG["node_api"] + "/api/face", timeout=1.5) as r:
-            data = json.loads(r.read())
-        faces = data.get("faces") or []
-        if faces:
-            return faces[0].get("role")
-        return None
-    except Exception:
-        return None
-
-
-def face_gate_ok(mode=None):
-    mode = mode or CONFIG.get("face_gate", "warn")
-    if mode == "off":
-        return True, "off"
-    role = face_role()
-    if role == "ADMIN":
-        return True, "admin"
-    if mode == "strict":
-        return False, f"strict_block role={role}"
-    return True, f"warn role={role}"
-
-
 # ------------------------------------------------------------------ pipeline
 class VoicePipeline:
     """Metin -> intent -> hands API. Testler bunu dogrudan kullanir."""
@@ -137,11 +128,6 @@ class VoicePipeline:
             AUDIT.write("rejected", {"transcript": text, "reason": reason,
                                      "stt_confidence": stt_confidence})
             print(f"[voice] RED ({reason}): {text!r}", flush=True)
-            return None
-        ok, why = face_gate_ok(self.config.get("face_gate"))
-        AUDIT.write("gate", {"command_id": intent.command_id, "face": why})
-        if not ok:
-            print(f"[voice] YUZ KAPISI BLOKE ({why}): {intent.command_id}", flush=True)
             return None
         return intent
 
@@ -167,11 +153,6 @@ class VoicePipeline:
         key = normalize_tr(text)
         if not key or key not in phrases:
             return None
-        ok, why = face_gate_ok(self.config.get("face_gate"))
-        AUDIT.write("gate", {"command_id": "confirm", "face": why})
-        if not ok:
-            print(f"[voice] YUZ KAPISI BLOKE ({why}): onay", flush=True)
-            return {"ok": False, "result": "face_blocked"}
         body = json.dumps({"transcript": text}).encode()
         req = urllib.request.Request(
             self.config["hands_api"] + "/intent", data=body,
@@ -182,7 +163,7 @@ class VoicePipeline:
             return json.loads(r.read())
 
 
-def demo_loop(pipe: VoicePipeline):
+def demo_loop(pipe: VoicePipeline, chat=False):
     print("[voice] DEMO modu: komut yaz (orn. 'chrome penceresine odaklan'), "
           "cikmak icin bos satir + Ctrl+C", flush=True)
     print("[voice] eller ayri surecte calismiyorsa intent sadece audit'e duser", flush=True)
@@ -204,6 +185,8 @@ def demo_loop(pipe: VoicePipeline):
                 continue
             intent = pipe.process_text(line)
             if intent is None:
+                if chat:
+                    print_chat(line)
                 continue
             print(f"[voice] intent: {intent.command_id} score={intent.score:.2f} "
                   f"action={intent.action}", flush=True)
@@ -323,7 +306,7 @@ class VadSegmenter:
         return seg or None
 
 
-def live_loop(pipe: VoicePipeline, *, ptt=False, wav_path=None, model_name=None):
+def live_loop(pipe: VoicePipeline, *, ptt=False, wav_path=None, model_name=None, chat=False):
     """Gercek mikrofon zinciri.
 
     - faster-whisper kurulu (bu makinede var). ILK CALISTIRMADA model
@@ -368,6 +351,8 @@ def live_loop(pipe: VoicePipeline, *, ptt=False, wav_path=None, model_name=None)
         intent = pipe.process_text(text, stt_confidence=conf)
         if intent:
             print(f"[voice] intent: {intent.command_id} {intent.action}", flush=True)
+        elif chat:
+            print_chat(text)
         return
 
     try:
@@ -420,6 +405,8 @@ def live_loop(pipe: VoicePipeline, *, ptt=False, wav_path=None, model_name=None)
             return
         intent = pipe.process_text(text, stt_confidence=conf)
         if intent is None:
+            if chat:
+                print_chat(text)
             return
         print(f"[voice] intent: {intent.command_id} score={intent.score:.2f} action={intent.action}", flush=True)
         try:
@@ -486,15 +473,15 @@ def main():
     ap.add_argument("--ptt", action="store_true", help="canli mod: Enter ile bas-konus")
     ap.add_argument("--wav", default="", help="tek wav dosyasini transkribe et (mikrofon yok)")
     ap.add_argument("--model", default="", help="whisper model adi (config override)")
+    ap.add_argument("--chat", action="store_true", help="eslesmeyen konusmalari sohbet olarak yanitla (Ollama + TTS)")
     args = ap.parse_args()
     pipe = VoicePipeline()
     stt = make_stt()
-    print(f"[voice] komut sayisi={len(pipe.book.commands)} "
-          f"face_gate={CONFIG.get('face_gate')} stt={stt.name}", flush=True)
+    print(f"[voice] komut sayisi={len(pipe.book.commands)} stt={stt.name}", flush=True)
     if args.demo:
-        demo_loop(pipe)
+        demo_loop(pipe, chat=args.chat)
     else:
-        live_loop(pipe, ptt=args.ptt, wav_path=args.wav or None, model_name=args.model or None)
+        live_loop(pipe, ptt=args.ptt, wav_path=args.wav or None, model_name=args.model or None, chat=args.chat)
 
 
 if __name__ == "__main__":

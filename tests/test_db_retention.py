@@ -1,4 +1,4 @@
-"""DB retention testleri (prune_db) - gecici veritabani, surucu/kamera gerekmez.
+"""DB retention testleri (prune_db) - gecici veritabani, surucu gerekmez.
 
 Calistir:  python -m unittest discover -s tests -v
 """
@@ -71,3 +71,4 @@ class TestPruneDb(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

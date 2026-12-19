@@ -2,34 +2,6 @@
   "version": 2,
   "rules": [
     {
-      "id": "night-unknown-face",
-      "enabled": true,
-      "when": {
-        "hour_range": [0, 6],
-        "face_role": "UNKNOWN"
-      },
-      "then": {
-        "class": "RELEVANT",
-        "severity": "high",
-        "title": "Gece vardiyasi UNKNOWN yuz",
-        "action": "alert"
-      }
-    },
-    {
-      "id": "face-unknown-event",
-      "enabled": true,
-      "when": {
-        "event_kind": "face_unknown",
-        "min_count": 1
-      },
-      "then": {
-        "class": "RELEVANT",
-        "severity": "medium",
-        "title": "UNKNOWN yuz olayi",
-        "action": "log"
-      }
-    },
-    {
       "id": "public-remote-burst",
       "enabled": true,
       "when": {

@@ -342,7 +342,7 @@ class TestPostEndpoints(ApiBase):
         with node.CHAT_LOCK:
             node.CHAT_HISTORY.clear()
         self.addCleanup(lambda: node.CHAT_HISTORY.clear())
-        with mock.patch.object(node, "ollama_generate_stream", lambda *a, **k: iter(["Mer", "haba!"])), \
+        with mock.patch.object(node, "llm_generate_stream", lambda *a, **k: iter(["Mer", "haba!"])), \
                 mock.patch.object(node.machine_tts, "available", return_value=False):
             code, raw = _raw(self.port, "/api/chat",
                              json.dumps({"text": "selam", "stream": True}).encode())
@@ -510,7 +510,7 @@ class TestChatHistory(unittest.TestCase):
             prompts.append(prompt)
             return f"yanit{len(prompts)}"
 
-        with mock.patch.object(node, "ollama_generate", fake_gen):
+        with mock.patch.object(node, "llm_generate", fake_gen):
             node.chat_answer("ilk soru")
             node.chat_answer("ikinci soru")
         self.assertIn("ilk soru", prompts[1])
@@ -518,7 +518,7 @@ class TestChatHistory(unittest.TestCase):
         with node.CHAT_LOCK:
             self.assertEqual(len(node.CHAT_HISTORY), 4)
             node.CHAT_HISTORY[:] = [("user", "x"), ("assistant", "y")] * (node.CHAT_HISTORY_MAX)
-        with mock.patch.object(node, "ollama_generate", fake_gen):
+        with mock.patch.object(node, "llm_generate", fake_gen):
             node.chat_answer("ucuncu")
         with node.CHAT_LOCK:
             self.assertLessEqual(len(node.CHAT_HISTORY), node.CHAT_HISTORY_MAX)

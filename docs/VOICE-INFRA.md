@@ -16,7 +16,7 @@ hata + dry-run/fake geri düşüşü üretiyor.
 | `machine_hands.py` | Ayrı süreç (elevated): UIA executor, her eylemi **geri okuyarak doğrular** |
 | `TheMachine-Voice-Baslat.cmd` | Demo başlatıcı (metin girişi) |
 | `TheMachine-Hands-Baslat.cmd` | Hands başlatıcı (kendini yönetici yapar) |
-| `tests/test_voice_infra.py` | stdlib unittest: eşleme, güven kapısı, onay akışı, self-noise |
+| `tests/test_voice_infra.py` | stdlib unittest (47 test): eşleme, güven kapısı, onay zinciri, self-noise, VAD segmenter, hands sunucusu |
 
 ## `machine_node.py` entegrasyonu (minimal dokunuş)
 
@@ -38,6 +38,17 @@ mic ─> wake word ─> VAD ─> faster-whisper-turbo ─> güven kapısı
 Kural: düşük STT güveni → eylem yok, tekrar iste. Destructive komut →
 sesli onay ("evet/onayla/eminim") + 30 sn TTL. `shutdown/restart` hands
 katmanından **bilerek engellenir**; gerçek kapatma ayrı bilinçli komutta.
+
+## Denetim düzeltmeleri (2026-12-19)
+
+- **TR küçük harf katlama**: ç/ğ/ö/ş/ü `lower()` öncesi eşlenmediğinden regex'te siliniyordu; "onayla" yanlışlıkla `open-app("onayl")` oluyordu.
+- **Kalıp önceliği**: parametreli kalıp arg yakalayamazsa atlanır; eşit skorda birebir kalıp desenden önce gelir ("sesi aç" → `unmute`).
+- **STT güveni**: `0.5 + avg_logprob/2` matematiksel olarak kapıdan (`min_stt_confidence=0.55`) hiç geçemiyordu → `exp(avg_logprob)` (`stt_confidence()`).
+- **Onay zinciri uçtan uca**: "evet" daha önce hiçbir komuta eşleşmiyordu; artık `VoicePipeline.confirm_pending()` ile eller'deki bekleyen intent çalıştırılıyor. Noktalama/büyük harf tolere edilir (`is_confirm_phrase`), süresi dolan onay audit'e yazılır.
+- **VAD `max_speech`**: kesintisiz konuşmada tampon sınırsız büyüyordu; `VadSegmenter` (numpy'siz, test edilebilir) sınırı her durumda zorluyor.
+- **Hands `/stop`**: `STOP_EVENT` set ediliyor ama okunmuyordu → `run_server()`; gerçek süreçle doğrulandı.
+- **UIA odak doğrulaması**: kurulu pywinauto sürümünde olmayan `window_with_title` → `is_active()`.
+- **Hata yolları**: boş intent `ok=True` sayılmıyor; STT/model yükleme hataları döngüyü öldürmüyor; dict olmayan JSON gövdesi 400.
 
 ## Şimdi dene (indirme yok)
 
@@ -66,6 +77,6 @@ NOT: faster-whisper modeli yerelde yoksa ilk yuklemede indirebilir; bilincli cal
 
 ## Bilinen sınırlar
 
-- `close_app` adapter'ı TODO (önce focus + WM_CLOSE + doğrulama yazılacak).
+- Gerçek mikrofon/PTT akışı ve Silero VAD ONNX yolu canlı denenmedi; UIA eylemleri canlı pencerede test edilmedi; faster-whisper çıkarımı model indirmemek için yüklenmedi.
 - FaceLandmarker CPU delegate ile çalışıyor; bu bilinçli (VRAM'i modele bırakmak için).
 - Hands elevated çalışmalı; voice normal seviyede kalıp intent gönderir (UIPI).

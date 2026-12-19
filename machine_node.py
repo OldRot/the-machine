@@ -1156,7 +1156,8 @@ def _etw_worker():
             if r.returncode != 0:
                 r2 = subprocess.run(["logman", "create", "trace", sess, "-ow", "-p", "{22FB2CD6-0E7B-422B-A0C7-2FAD1FD0CD16}", "0xFFFFFFFF", "-rt"], capture_output=True, text=True)
                 if r2.returncode != 0:
-                    err = ((r.stderr or '') + ' ' + (r2.stderr or '')).strip()[:200]
+                    # logman hatalari cogunlukla stdout'a yazar; ikisini de tasi.
+                    err = ((r.stdout or '') + ' ' + (r.stderr or '') + ' ' + (r2.stdout or '') + ' ' + (r2.stderr or '')).strip()[:240]
                     set_state(available=False, reason=f"logman oturumu acilamadi: {err}")
                     log_line(f"etw: logman fail {err}")
                     time.sleep(backoff); backoff = min(backoff * 2, 30)

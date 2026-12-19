@@ -335,6 +335,38 @@ class TestFeedStream(unittest.TestCase):
 
         node.NodeHandler.do_GET(FakeHandler())  # istisna sizarsa test hata verir
 
+    def test_feed_client_counter_balanced(self):
+        """FEED_CLIENTS: akis sirasinda 1, istemci kopunca tekrar 0."""
+        saved = dict(node.FACE_JPEG)
+        node.FACE_JPEG.update(data=b"x", seq=1)
+        self.addCleanup(lambda: (node.FACE_JPEG.clear(), node.FACE_JPEG.update(saved)))
+        seen = []
+
+        class Wfile:
+            def write(self, b):
+                seen.append(node.FEED_CLIENTS["n"])
+                raise ConnectionAbortedError(10053, "istemci iptal etti")
+
+            def flush(self):
+                pass
+
+        class FakeHandler:
+            path = "/api/feed"
+            wfile = Wfile()
+
+            def send_response(self, *a):
+                pass
+
+            def send_header(self, *a):
+                pass
+
+            def end_headers(self):
+                pass
+
+        node.NodeHandler.do_GET(FakeHandler())
+        self.assertEqual(seen, [1])
+        self.assertEqual(node.FEED_CLIENTS["n"], 0)
+
 
 class TestSuspendedRegistry(ApiBase):
     """Faz2: askiya alinan surecler gorunur ve geri alma akisi kaydi temizler."""

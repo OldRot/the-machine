@@ -53,7 +53,7 @@ Kanıt (son): commitler `496b949` (K0), `01cdf70` (Faz2 UI), `0221e01` (Faz3 yü
 Risk kabulü: kullanıcı 2026-12-19'da onay verdi (test-signing/Secure Boot/HVCI etkisi belgelendi).
 - [x] KMDF iskelet + ring buffer + IOCTL (`k1/driver/machine_k1.c`) + ortak ABI header + INF.
 - [x] Fail-safe tasarım: veto yok, legacy notify fallback, user-mode fallback.
-- [ ] Build hattı (vcxproj + build.ps1) - WDK kurulunca.
+- [x] Build hattı (vcxproj + build.ps1) - ilk `.sys` derlemesi PASS (2026-12-19).
 - [ ] Process/thread/image-load notify -> node (user-mode istemci).
 - [ ] Test imzalama + yükleme kanıtı (kullanıcı adımları: WDK, testsigning, reboot).
 - [ ] Self-protect (ObRegisterCallbacks) sadece kendi süreç.

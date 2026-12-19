@@ -137,7 +137,7 @@ static VOID K1ImageNotify(
     e.Type = K1_EVENT_IMAGE_LOAD;
     e.ProcessId = (UINT32)(ULONG_PTR)ProcessId;
     e.ImageBase = (UINT64)(ULONG_PTR)ImageInfo->ImageBase;
-    e.ImageSize = ImageInfo->ImageSize;
+    e.ImageSize = (UINT32)ImageInfo->ImageSize;
     K1FillImage(&e, FullImageName);
     K1Push(&e);
 }
@@ -157,6 +157,7 @@ static VOID K1EvtIoDeviceControl(
 
     UNREFERENCED_PARAMETER(Queue);
     UNREFERENCED_PARAMETER(InputBufferLength);
+    UNREFERENCED_PARAMETER(OutputBufferLength);
 
     switch (IoControlCode) {
     case K1_IOCTL_GET_EVENTS: {
@@ -257,7 +258,7 @@ static VOID K1UnregisterCallbacks(VOID)
     if (g_K1.ProcessNotifyMode == 0) {
         PsSetCreateProcessNotifyRoutineEx(K1ProcessNotifyEx, TRUE);
     } else if (g_K1.ProcessNotifyMode == 1) {
-        PsRemoveCreateProcessNotifyRoutine(K1ProcessNotifyLegacy);
+        PsSetCreateProcessNotifyRoutine(K1ProcessNotifyLegacy, TRUE);
     }
     if (g_K1.ThreadNotify) {
         PsRemoveCreateThreadNotifyRoutine(K1ThreadNotify);

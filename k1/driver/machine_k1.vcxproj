@@ -41,6 +41,14 @@
   <PropertyGroup>
     <OutDir>$(ProjectDir)..\..\build\k1\$(Platform)\$(Configuration)\</OutDir>
     <IntDir>$(ProjectDir)..\..\build\k1\$(Platform)\$(Configuration)\obj\</IntDir>
+    <!-- Spectre kitapliklari bu makinede kurulu degil; test surucusu icin kapatildi. -->
+    <SpectreMitigation>false</SpectreMitigation>
+    <!-- Test/production imzalama yok: sertifika kurulumu kullanici adimi. -->
+    <SignMode>Off</SignMode>
+    <!-- Katalog (.cat) imza asamasinda uretilecek; su an inf2cat kapatildi. -->
+    <EnableInf2cat>false</EnableInf2cat>
+    <!-- InfVerif araci bu WDK kurulumunda yok; paket dogrulamasi sonraki adim. -->
+    <SkipPackageVerification>true</SkipPackageVerification>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>

@@ -8,9 +8,17 @@ $ErrorActionPreference = "Stop"
 
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 if (-not (Test-Path $vswhere)) { throw "vswhere bulunamadi - Visual Studio 2022 kurulu mu?" }
-$vs = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild -property installationPath | Select-Object -First 1
-if (-not $vs) { throw "Visual Studio kurulumu bulunamadi" }
-$msbuild = Join-Path $vs "MSBuild\Current\Bin\MSBuild.exe"
+# WDK platform toolset'ini iceren VS kurulumunu sec (birden fazla VS olabilir).
+$installs = & $vswhere -all -products * -property installationPath
+$msbuild = $null
+foreach ($vs in $installs) {
+    $m = Join-Path $vs "MSBuild\Current\Bin\MSBuild.exe"
+    $toolset = Get-ChildItem (Join-Path $vs "MSBuild\Microsoft\VC") -Directory -ErrorAction SilentlyContinue |
+        ForEach-Object { Join-Path $_.FullName "Platforms\$Platform\PlatformToolsets\WindowsKernelModeDriver10.0" } |
+        Where-Object { Test-Path $_ } | Select-Object -First 1
+    if ((Test-Path $m) -and $toolset) { $msbuild = $m; break }
+}
+if (-not $msbuild) { throw "WindowsKernelModeDriver10.0 toolset'i olan bir Visual Studio bulunamadi (VS 'Windows Driver Kit' bileseni gerekli)" }
 
 $kits = "C:\Program Files (x86)\Windows Kits\10"
 if (-not (Test-Path (Join-Path $kits "Include\10.0.26100.0\km\ntddk.h"))) {

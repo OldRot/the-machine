@@ -9,7 +9,7 @@ Faz6'nın iskeleti. K0 (user-mode ETW) zaten çalışıyor; K1 aynı olay ailesi
 - [x] Ortak ABI: `driver/machine_k1.h` (user mode + kernel; Python ctypes ile birebir)
 - [x] Kurulum tanımı: `driver/machine_k1.inf` (root\machine_k1, KMDF servis)
 - [x] Build hattı dosyaları: `driver/machine_k1.vcxproj` + `build.ps1`
-- [ ] İlk derleme kanıtı - VS 2022'ye "Windows Driver Kit" bileşeni eklenince (kurulum sürüyor)
+- [x] İlk derleme kanıtı: `build\k1\x64\Debug\machine_k1.sys` (12.288 bayt, KMDF/Universal)
 - [ ] User-mode istemci: `machine_node.py` içinde K1 okuma (ctypes, admin kontrolü) - istemci hazır (`k1_client.py`), node'a bağlı
 - [ ] Test imzalama + yükleme kanıtı (kullanıcı adımı)
 
@@ -49,11 +49,20 @@ Kullanıcı 2026-12-19'da kernel işine izin verdi. Ortam (bu makine, 2026-12-19
 Bu adımlar elle yapılır; döngü bu güvenlik ayarlarını değiştirmez. Test imzalı
 sürücü asla production gibi imzalanmaz.
 
-## Build (WDK kurulduktan sonra)
+## Build
 
-1. VS 2022 + "Desktop development with C++" ve WDK 10.0.26100 (VSIX dahil).
-2. `machine_k1.vcxproj` (KMDF Driver, boş şablon) eklenecek; `build.ps1` msbuild çağıracak.
-3. Çıktı: `machine_k1.sys` + `.inf` + `.cat` (test imzası `inf2cat` + `signtool`).
+Önkoşul: VS 2022 + "Desktop development with C++", WDK 10.0.26100 ve VS içinde
+"Windows Driver Kit" bileşeni (VS Installer → Individual components).
+
+```powershell
+powershell -ExecutionPolicy Bypass -File k1\build.ps1
+# cikti: build\k1\x64\Debug\machine_k1.sys  (build/ gitignore'da)
+```
+
+Bilinen durumlar (2026-12-19):
+- İmzalama ve katalog kapalı (`SignMode=Off`, `EnableInf2cat=false`) - test imzalama kurulumu kullanıcı adımı.
+- Spectre kitaplıkları bu makinede yok → `SpectreMitigation=false` (test sürücüsü).
+- InfVerif aracı bu WDK kurulumunda yok → `SkipPackageVerification=true`.
 
 ## Yükleme (test)
 

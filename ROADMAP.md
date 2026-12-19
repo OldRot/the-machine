@@ -41,14 +41,14 @@ Kanıt (son): commitler `496b949` (K0), `01cdf70` (Faz2 UI), `0221e01` (Faz3 yü
 
 ## Faz 5 - Ürünleşme (v0.4) [AKTIF]
 - [x] Kamera/MediaPipe/OpenCV bağımlılığı tamamen kaldırıldı - exe küçültme yolu açıldı.
-- [ ] Exe boyutu ölçümü ve <200 MB hedefi - yeni spec ile build.
+- [x] Exe boyutu: **99.2 MB** (432 MB idi) - spec excludes ile hedef <200 MB aşıldı; exe smoke testi PASS.
 - [x] API güvenliği: CORS `*` kaldırıldı, Origin denetimi + OPTIONS preflight (tarayıcı CSRF'i kapalı).
-- [x] Sesli sohbet: `/api/chat` (Ollama, kısa bağlam) + Caramel TTS + `machine_voice.py --chat` (mikrofon, whisper small).
+- [x] Sesli sohbet: `/api/chat` (Ollama, kısa bağlam, akışlı NDJSON yanıt) + Caramel TTS (yalnız ilk cümle) + `machine_voice.py --chat` (mikrofon, whisper small).
 - [x] Tek tık başlat/durdur akışı - `TheMachine-Baslat.cmd`, `TheMachine-Durdur.cmd`, `serve.cmd` (node API :8798).
 - [x] README/ROADMAP sürüm senkronu (bu güncelleme).
+- [x] Yankı koruması: TTS çalarken mikrofon tamponu temizlenir (wait modu, busy durumu).
 - [ ] İlk açılış model kontrolü/indirme yardımcısı + net hata durumu.
 - [ ] İkon/sürüm gösterimi iyileştirme.
-- [ ] Yankı koruması: TTS çalarken mikrofon duraklaması.
 
 ## Faz 6 - K1 Kernel sürücü (KMDF) (v0.5) [BAŞLADI]
 Risk kabulü: kullanıcı 2026-12-19'da onay verdi (test-signing/Secure Boot/HVCI etkisi belgelendi).

@@ -1530,10 +1530,22 @@ def _face_worker():
         return
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-    try:
-        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)  # destekleyen arka uclarda kuyruk kuculur
-    except Exception:
-        pass
+    # Kamera okumasi ayri thread'de: surekli EN YENI kareyi tutar. Boylece isleme
+    # yavassa kuyruk birikip gecikme artmaz (cap.read bloklar, grab dongusu degil).
+    latest = {"frame": None, "seq": 0}
+    latest_lock = threading.Lock()
+
+    def _camera_reader():
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                time.sleep(0.05)
+                continue
+            with latest_lock:
+                latest["frame"] = frame
+                latest["seq"] += 1
+
+    threading.Thread(target=_camera_reader, daemon=True, name="face-cam").start()
     try:
         opts = vision.FaceLandmarkerOptions(
             base_options=BaseOptions(model_asset_path=str(FACE_MODEL)),
@@ -1561,18 +1573,17 @@ def _face_worker():
     motion_pitch = []
     last_unknown_event_t = 0.0
     frame_n = 0
+    last_frame_t = time.time()
     while True:
-        # Kuyrukta biriken eski kareleri at: her zaman EN YENI kare islenir,
-        # boylece isleme yavassa bile goruntu gecikmesi birikmez.
-        ok = False
-        while cap.grab():
-            ok = True
-        frame = None
-        if ok:
-            ok, frame = cap.retrieve()
-        if not ok or frame is None:
+        with latest_lock:
+            frame = latest["frame"]
+            latest["frame"] = None
+        if frame is None:
+            if time.time() - last_frame_t > 8.0:
+                _face_fail("kamera kare vermiyor (8s) - kamera kapali veya baska uygulamada")
             time.sleep(0.01)
             continue
+        last_frame_t = time.time()
         t0 = time.time()
         now_ms = int(t0 * 1000)
         last_ms = max(last_ms + 1, now_ms)

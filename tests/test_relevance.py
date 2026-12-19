@@ -76,6 +76,27 @@ class TestEvaluateRules(unittest.TestCase):
         self.assertEqual(node.evaluate_rules([r], events=[]), [])
 
 
+class TestWindowFiltering(unittest.TestCase):
+    """window_s, ts() formatindaki (tz'li) zamanlarla da calismali."""
+
+    NOW = dt.datetime(2026, 12, 19, 12, 0, 0, tzinfo=dt.timezone.utc)
+
+    def _rule(self):
+        return _rule(when={"event_kind": "anomaly", "window_s": 60})
+
+    def test_window_excludes_old_tz_aware_event(self):
+        old = [{"kind": "anomaly", "t": "2026-12-19 09:00:00 +0000"}]
+        self.assertEqual(node.evaluate_rules([self._rule()], events=old, now_dt=self.NOW), [])
+
+    def test_window_keeps_recent_tz_aware_event(self):
+        recent = [{"kind": "anomaly", "t": "2026-12-19 11:59:30 +0000"}]
+        self.assertEqual(len(node.evaluate_rules([self._rule()], events=recent, now_dt=self.NOW)), 1)
+
+    def test_window_keeps_unparsable_event(self):
+        weird = [{"kind": "anomaly", "t": "bozuk"}]
+        self.assertEqual(len(node.evaluate_rules([self._rule()], events=weird, now_dt=self.NOW)), 1)
+
+
 class TestEvaluateCorrelation(unittest.TestCase):
 
     def setUp(self):

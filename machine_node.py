@@ -508,11 +508,8 @@ def evaluate_rules(rules, *, events, face_role=None, now_dt=None, recent_events=
                 wm = []
                 for e in pool:
                     if e.get('kind') != kind: continue
-                    try:
-                        et = dt.datetime.strptime(e.get('t',''), '%Y-%m-%d %H:%M:%S').replace(tzinfo=now_dt.tzinfo)
-                        if et.timestamp() >= cutoff: wm.append(e)
-                    except Exception:
-                        wm.append(e)
+                    et = _evt_time(e.get('t'))
+                    if et is None or et.timestamp() >= cutoff: wm.append(e)
                 matches = wm
             if len(matches) < min_count:
                 ok = False
@@ -524,11 +521,8 @@ def evaluate_rules(rules, *, events, face_role=None, now_dt=None, recent_events=
                 pool2 = list(recent_events) + list(events)
                 pool = []
                 for e in pool2:
-                    try:
-                        et = dt.datetime.strptime(e.get('t',''), '%Y-%m-%d %H:%M:%S').replace(tzinfo=now_dt.tzinfo)
-                        if et.timestamp() >= cutoff: pool.append(e)
-                    except Exception:
-                        pool.append(e)
+                    et = _evt_time(e.get('t'))
+                    if et is None or et.timestamp() >= cutoff: pool.append(e)
             matches = [e for e in pool if _rule_match_event(when, e)]
             min_count = int(when.get("min_count", 1))
             if len(matches) < min_count:
@@ -1091,11 +1085,13 @@ def _k1_worker():
 # ---------------------------- sensor birlestirme (ETW + K1) ----------------------------
 
 def _evt_time(s):
-    """Node olay zamanini (ts() formati) datetime'a cevirir; olmazsa None."""
-    try:
-        return dt.datetime.strptime(str(s), "%Y-%m-%d %H:%M:%S %z")
-    except Exception:
-        return None
+    """Node olay zamanini (ts() formati; tz'li veya tz'siz) datetime'a cevirir; olmazsa None."""
+    for fmt in ("%Y-%m-%d %H:%M:%S %z", "%Y-%m-%d %H:%M:%S"):
+        try:
+            return dt.datetime.strptime(str(s), fmt)
+        except Exception:
+            continue
+    return None
 
 def dedupe_process_events(etw_events, k1_events, window_s=5):
     """Ayni surec olayini hem ETW hem K1 raporlarsa K1 kopyasini atar (ETW oncelikli).

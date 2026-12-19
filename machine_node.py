@@ -1159,8 +1159,9 @@ def _etw_worker():
             # clean orphan session name collisions best-effort
             r = _run(["logman", "create", "trace", sess, "-ow", "-p", "Microsoft-Windows-Kernel-Process", "0xFFFFFFFF", "-rt"])
             if r.returncode != 0:
-                # ayni isimden kalmis bir oturum olabilir: durdurup bir kez daha dene
+                # "zaten var": kayitli kalinti oturum - sil ve yeniden dene.
                 _run(["logman", "stop", sess, "-ets"])
+                _run(["logman", "delete", sess])
                 r = _run(["logman", "create", "trace", sess, "-ow", "-p", "Microsoft-Windows-Kernel-Process", "0xFFFFFFFF", "-rt"])
             if r.returncode != 0:
                 r2 = _run(["logman", "create", "trace", sess, "-ow", "-p", "{22FB2CD6-0E7B-422B-A0C7-2FAD1FD0CD16}", "0xFFFFFFFF", "-rt"])

@@ -532,6 +532,21 @@ class TestCommandEndpoint(ApiBase):
         self.assertTrue(body["matched"])
         self.assertIn("hands yok", body["hands_error"])
 
+    def test_fast_model_fallback(self):
+        fake_cmd = {"id": "open-app", "phrases": ["{arg} uygulamasını aç"],
+                    "action": {"type": "open_app"}, "destructive": False, "params": {}}
+        with mock.patch.object(node, "_fast_intent", lambda text: {"cmd": fake_cmd, "arg": "cmd"}), \
+                mock.patch.object(node, "_hands_apply", lambda intent: {"ok": True}):
+            code, body = self.post("/api/command", {"text": "komut istemini acsana"})
+        self.assertTrue(body["matched"])
+        self.assertEqual(body["via"], "model")
+        self.assertEqual(body["command"], "open-app")
+
+    def test_fast_model_no_intent(self):
+        with mock.patch.object(node, "_fast_intent", lambda text: None):
+            code, body = self.post("/api/command", {"text": "komut istemini acsana"})
+        self.assertFalse(body["matched"])
+
 
 class TestChatHistory(unittest.TestCase):
 

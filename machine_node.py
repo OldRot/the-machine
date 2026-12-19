@@ -738,6 +738,39 @@ def llm_generate_stream(prompt, timeout=180):
     else:
         yield from ollama_generate_stream(prompt, model=_chat_cfg()["model"], timeout=timeout)
 
+FAST_MODEL = os.environ.get("THEMACHINE_FAST_MODEL", "qwen2.5:0.5b")
+
+def _fast_intent(text):
+    """Kucuk yerel modelle hizli komut niyeti cikarimi (fuzzy eslesme yoksa).
+
+    Donus: {"cmd": <commands.json kaydi>, "arg": str|None} veya None.
+    Buyuk modeli yalnizca gercek sohbet icin birakir; komut benzeri cumleler
+    saniye altinda yanitlanir.
+    """
+    book = CommandBook(BASE / "commands.json")
+    if not book.commands:
+        return None
+    examples = "; ".join(f'{c["id"]}: {c["phrases"][0]}' for c in book.commands[:12])
+    prompt = ("Kullanicinin cumlesini en uygun komutla esle. Komutlar: " + examples + ".\n"
+              'Ornek: "komut istemini acsana" -> {"id": "open-app", "arg": "cmd"}\n'
+              'Ornek: "tarayiciyi ac" -> {"id": "open-app", "arg": "chrome"}\n'
+              'Ornek: "bugun hava nasil" -> {"id": null}\n'
+              'Yalnizca JSON dondur: {"id": "<komut>", "arg": "<parametre veya null>"} ya da {"id": null}.\n'
+              "Cumle: " + str(text))
+    raw = ollama_generate(prompt, model=FAST_MODEL, timeout=8)
+    m = re.search(r"\{.*\}", raw or "", re.S)
+    if not m:
+        return None
+    try:
+        data = json.loads(m.group(0))
+    except Exception:
+        return None
+    cid = data.get("id")
+    cmd = next((c for c in book.commands if c["id"] == cid), None)
+    if not cmd:
+        return None
+    return {"cmd": cmd, "arg": data.get("arg")}
+
 def _command_hints():
     """commands.json'dan somut komut ornekleri (model gercek yonlendirme verebilsin)."""
     try:
@@ -1502,6 +1535,17 @@ class NodeHandler(BaseHTTPRequestHandler):
                     return
                 book = CommandBook(BASE / "commands.json")
                 match = book.match(text, min_score=float(body.get("min_score") or 0.72))
+                via = "fuzzy" if match else None
+                if match is None and FAST_MODEL:
+                    # Hizli katman: kucuk yerel model serbest ifadeyi komuta cevirir.
+                    try:
+                        fast = _fast_intent(text)
+                    except Exception:
+                        fast = None
+                    if fast:
+                        match = {"cmd": fast["cmd"], "phrase": fast["cmd"]["phrases"][0],
+                                 "score": 0.9, "arg": fast["arg"], "literal": False}
+                        via = "model"
                 intent, reason = gate_intent(match, text, 1.0)
                 if intent is None:
                     self._json({"ok": True, "matched": False, "reason": reason})
@@ -1511,7 +1555,7 @@ class NodeHandler(BaseHTTPRequestHandler):
                     hands_res = _hands_apply(intent.to_dict())
                 except Exception as e:
                     hands_err = str(e)
-                self._json({"ok": True, "matched": True, "command": intent.command_id,
+                self._json({"ok": True, "matched": True, "via": via, "command": intent.command_id,
                             "action": intent.action.get("type"),
                             "arg": (intent.action.get("params") or {}).get("arg"),
                             "hands": hands_res, "hands_error": hands_err})

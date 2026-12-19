@@ -8,8 +8,9 @@ Faz6'nın iskeleti. K0 (user-mode ETW) zaten çalışıyor; K1 aynı olay ailesi
 - [x] Sürücü iskeleti: `driver/machine_k1.c` (KMDF, control/root aygıt, IOCTL, ring buffer)
 - [x] Ortak ABI: `driver/machine_k1.h` (user mode + kernel; Python ctypes ile birebir)
 - [x] Kurulum tanımı: `driver/machine_k1.inf` (root\machine_k1, KMDF servis)
-- [ ] Build: `machine_k1.vcxproj` + `build.ps1` (WDK kurulunca - şu an derlenemez)
-- [ ] User-mode istemci: `machine_node.py` içinde K1 okuma (ctypes, admin kontrolü)
+- [x] Build hattı dosyaları: `driver/machine_k1.vcxproj` + `build.ps1`
+- [ ] İlk derleme kanıtı - VS 2022'ye "Windows Driver Kit" bileşeni eklenince (kurulum sürüyor)
+- [ ] User-mode istemci: `machine_node.py` içinde K1 okuma (ctypes, admin kontrolü) - istemci hazır (`k1_client.py`), node'a bağlı
 - [ ] Test imzalama + yükleme kanıtı (kullanıcı adımı)
 
 ## Mimari
@@ -35,11 +36,12 @@ Her olay: 100ns UTC zaman, PID/PPID/TID, image base/size, image adı (260 WCHAR)
 
 ## Risk kapısı (ROADMAP Faz6)
 
-Kullanıcı 2026-12-19'da kernel işine izin verdi. Yine de bu makinede:
+Kullanıcı 2026-12-19'da kernel işine izin verdi. Ortam (bu makine, 2026-12-19):
 
 | Öğe | Durum | Gerekli adım (kullanıcı) |
 |---|---|---|
-| WDK | Kurulu değil (SDK + VS 2022 var) | WDK 10.0.26100 kurulumu |
+| WDK 10.0.26100.6584 | Kurulu (km header + lib doğrulandı) | - |
+| VS 2022 "Windows Driver Kit" bileşeni | Eksikti - VS Installer ile ekleniyor | UAC onayı |
 | Secure Boot | Açık | Test imzalı sürücü için kapatma gerekebilir |
 | HVCI / Memory Integrity | Açık | Kapatmadan test sürücüsü yüklenmeyebilir |
 | test-signing | Kapalı (varsayılan) | `bcdedit /set testsigning on` + yeniden başlatma |

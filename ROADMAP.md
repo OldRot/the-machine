@@ -54,7 +54,7 @@ Risk kabulü: kullanıcı 2026-12-19'da onay verdi (test-signing/Secure Boot/HVC
 - [x] KMDF iskelet + ring buffer + IOCTL (`k1/driver/machine_k1.c`) + ortak ABI header + INF.
 - [x] Fail-safe tasarım: veto yok, legacy notify fallback, user-mode fallback.
 - [x] Build hattı (vcxproj + build.ps1) - ilk `.sys` derlemesi PASS (2026-12-19).
-- [ ] Process/thread/image-load notify -> node (user-mode istemci).
+- [x] Process/thread/image-load notify -> node (user-mode istemci: `k1_client.py` + `_k1_worker` + frontend durum satırı).
 - [ ] Test imzalama + yükleme kanıtı (kullanıcı adımları: WDK, testsigning, reboot).
 - [ ] Self-protect (ObRegisterCallbacks) sadece kendi süreç.
 

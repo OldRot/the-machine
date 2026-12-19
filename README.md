@@ -11,6 +11,8 @@ THE MACHINE watches what a desktop machine can legitimately see about **itself**
 - **Control surface** - localhost API: `/api/health`, `/api/state`, `/api/action` (suspend/resume/terminate/kill/priority), `/api/audit`, `/api/rules`, `/api/processes`, `/api/log`, `/api/autostart`, `/api/elevate`, `/api/admin_status`.
 - **Relevance v2** - rule schema (time range, face role, event kind/prefix/regex, min_count/window_s, class/action). Built-in 60s correlation: anomaly + UNKNOWN face => FLAGGED event.
 - **K0 ETW (admin-only, best-effort)** - Kernel-Process ETW session parser/restart/backoff; events drain into main event stream. When not elevated, node stays usable and reports reason.
+- **K1 kernel sensor (test sürücüsü)** - `k1/` KMDF sürücüsü (process/thread/image notify -> ring buffer -> IOCTL) + `k1_client.py` (ctypes ABI) + node/uygulama içinde `_k1_worker`. Derlenir (`k1/build.ps1`); yükleme test-signing gerektirir.
+- **TTS adaptörü** - `machine_tts.py` (Caramel-2 `caramel-2-female`; `.tts` venv'i opsiyonel, kurulum yoksa pasif).
 - **Persistent local data** - `%LOCALAPPDATA%\TheMachine\data` (DB/log/admin template copy/runtime data).
 
 ## Architecture
@@ -75,4 +77,4 @@ After build copy `rules.json` and `admin_template.json` into `dist\TheMachine\` 
 
 ## Roadmap
 
-See `ROADMAP.md` for phase status and next steps.
+See `ROADMAP.md` for phase status and next steps. Türkçe TTS uyarlama planı: `docs/CARAMEL-2-TR.md`.

@@ -33,7 +33,7 @@
       "id": "public-remote-burst",
       "enabled": true,
       "when": {
-        "event_kind": "new_public_remote",
+        "event_kind": "conn_new",
         "min_count": 3,
         "window_s": 120
       },
@@ -48,7 +48,7 @@
       "id": "new-listener",
       "enabled": true,
       "when": {
-        "event_kind": "new_listener"
+        "event_kind": "listen_new"
       },
       "then": {
         "class": "PRESENT",

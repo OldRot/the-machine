@@ -53,6 +53,20 @@ class TestDedupeProcessEvents(unittest.TestCase):
         k1 = [ev("k1_process_create", 101)]
         self.assertEqual(len(node.dedupe_process_events(etw, k1)), 1)
 
+    def test_mixed_time_formats_do_not_crash(self):
+        # ETW tz'li, K1 tz'siz zaman uretebilir: karsilastirma cokmemeli.
+        # (Yerel saat dilimine gore eslesip elenebilir ya da korunur.)
+        etw = [ev("etw_processstart", 100, t="2026-12-19 09:10:00 +0300")]
+        k1 = [ev("k1_process_create", 100, t="2026-12-19 09:10:02")]
+        out = node.dedupe_process_events(etw, k1)
+        self.assertLessEqual(len(out), 1)
+
+    def test_unparsable_pid_does_not_crash(self):
+        # ETW parser pid'i cozemezse metin birakabilir; bu olay eslestirmeye girmez.
+        etw = [ev("etw_processstart", "PID?")]
+        k1 = [ev("k1_process_create", 100)]
+        self.assertEqual(len(node.dedupe_process_events(etw, k1)), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

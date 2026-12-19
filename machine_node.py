@@ -32,6 +32,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+from urllib.parse import parse_qs, urlsplit
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -882,6 +883,15 @@ def _node_worker(interval):
                         events.extend(dedupe_process_events(etw_main, k1_main)[:50])
                 except Exception:
                     pass
+                # drain unknown-face events (goruntu yok) into main stream
+                try:
+                    with FACE_LOCK:
+                        face_batch = list(FACE_PENDING)
+                        FACE_PENDING.clear()
+                    if face_batch:
+                        events.extend(face_batch[:50])
+                except Exception:
+                    pass
                 try:
                     with FACE_LOCK:
                         f0 = (FACE_STATE.get("faces") or [None])[0]
@@ -1093,6 +1103,13 @@ def _evt_time(s):
             continue
     return None
 
+def _pid_int(v) -> int | None:
+    """pid degerini int'e cevirir; cozulemezse None (ETW metin birakabilir)."""
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
 def dedupe_process_events(etw_events, k1_events, window_s=5):
     """Ayni surec olayini hem ETW hem K1 raporlarsa K1 kopyasini atar (ETW oncelikli).
 
@@ -1102,19 +1119,31 @@ def dedupe_process_events(etw_events, k1_events, window_s=5):
     seen = {}
     for e in etw_events:
         if e.get("kind") in ("etw_processstart", "etw_processstop"):
-            pid = (e.get("meta") or {}).get("pid")
+            pid = _pid_int((e.get("meta") or {}).get("pid"))
             if pid is not None:
-                seen.setdefault(int(pid), []).append(_evt_time(e.get("t")))
+                seen.setdefault(pid, []).append(_evt_time(e.get("t")))
     out = []
     for e in k1_events:
         if e.get("kind") in ("k1_process_create", "k1_process_exit"):
-            pid = (e.get("meta") or {}).get("pid")
+            pid = _pid_int((e.get("meta") or {}).get("pid"))
             t = _evt_time(e.get("t"))
-            times = seen.get(int(pid)) if pid is not None else None
-            if times and t is not None and any(x is not None and abs((t - x).total_seconds()) <= window_s for x in times):
-                continue
+            times = seen.get(pid) if pid is not None else None
+            if times and t is not None:
+                t_epoch = t.timestamp()  # naive/aware karisik olsa da cokmez
+                if any(x is not None and abs(t_epoch - x.timestamp()) <= window_s for x in times):
+                    continue
         out.append(e)
     return out
+
+def _query_int(path: str, key: str, default: int, lo: int = 1, hi: int = 1000) -> int:
+    """Query string'ten guvenli int okur; bozuk/eksik degerde varsayilana doner."""
+    try:
+        vals = parse_qs(urlsplit(path).query).get(key)
+        if vals:
+            return max(lo, min(int(vals[0]), hi))
+    except Exception:
+        pass
+    return default
 
 class NodeHandler(BaseHTTPRequestHandler):
     def log_message(self, *a):
@@ -1130,7 +1159,8 @@ class NodeHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/health"):
             with NODE_LOCK:
-                self._json({"ok": True, "node": "MACHINE", "ready": NODE_STATE.get("ready")})
+                payload = {"ok": True, "node": "MACHINE", "ready": NODE_STATE.get("ready")}
+            self._json(payload)
         elif self.path.startswith("/api/state"):
             with NODE_LOCK:
                 data = dict(NODE_STATE)
@@ -1142,16 +1172,17 @@ class NodeHandler(BaseHTTPRequestHandler):
             self._json(data)
         elif self.path.startswith("/api/events"):
             with NODE_LOCK:
-                self._json({"events": NODE_STATE.get("events", [])})
+                evs = list(NODE_STATE.get("events", []))
+            self._json({"events": evs})
         elif self.path.startswith("/api/audit"):
-            self._json({"actions": list_actions(int(qs.get("limit", ["50"])[0]))})
+            self._json({"actions": list_actions(_query_int(self.path, "limit", 50))})
         elif self.path.startswith("/api/admin_status"):
             self._json({"is_admin": is_admin(), "pid": os.getpid(), "exe": sys.executable, "cwd": str(BASE), "data": str(DATA), "db": str(DB_PATH)})
         elif self.path.startswith("/api/health"):
             last = {}
             try:
                 c = db(); r = c.execute("SELECT t,action,name,result FROM actions ORDER BY id DESC LIMIT 1").fetchone(); c.close()
-                if r: last = {"t":r["t"],"action":r["action"],"name":r["name"],"result":r["result"]}
+                if r: last = {"t":r[0],"action":r[1],"name":r[2],"result":r[3]}
             except Exception:
                 pass
             face_ok = bool(FACE_STATE.get('available'))
@@ -1179,14 +1210,13 @@ class NodeHandler(BaseHTTPRequestHandler):
             else:
                 self._json({"version":1,"rules":[]})
         elif self.path.startswith("/api/processes"):
-            limit = int(qs.get("limit", ["80"])[0])
+            limit = _query_int(self.path, "limit", 80, hi=500)
             procs = collect_processes()
             items = [{"pid":p.pid,"ppid":p.ppid,"name":p.name,"cpu":round(p.cpu,1),"mem_mb":round(p.mem_rss/1048576,1),"mem_rss":p.mem_rss,"user":p.username,"exe":p.exe,"status":p.status,"threads":p.threads} for p in procs.values()]
             items.sort(key=lambda x:(-x["cpu"],-x["mem_rss"]))
-            self._json({"count":len(items),"items":items[:max(1,min(limit,500))]})
+            self._json({"count":len(items),"items":items[:limit]})
         elif self.path.startswith("/api/log"):
-            limit = int(qs.get("limit", ["120"])[0])
-            limit = max(1, min(limit, 1000))
+            limit = _query_int(self.path, "limit", 120)
             lines = []
             if LOG_PATH.exists():
                 try:
@@ -1197,7 +1227,8 @@ class NodeHandler(BaseHTTPRequestHandler):
             self._json({"path": str(LOG_PATH), "count": len(lines), "lines": lines})
         elif self.path.startswith("/api/face"):
             with FACE_LOCK:
-                self._json(dict(FACE_STATE))
+                face = dict(FACE_STATE)
+            self._json(face)
         elif self.path.startswith("/api/agent-state"):
             self._json({"active": bool(_agent_active()), "until": AGENT_STATE.get("until", 0),
                         "agent_pids": sorted(_agent_pids())})
@@ -1217,7 +1248,7 @@ class NodeHandler(BaseHTTPRequestHandler):
                         self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " + str(len(data)).encode() + b"\r\n\r\n" + data + b"\r\n")
                         self.wfile.flush()
                     time.sleep(0.03)
-            except (BrokenPipeError, ConnectionResetError):
+            except ConnectionError:  # BrokenPipe/Reset/Aborted (Windows 10053 dahil)
                 pass
             return
         else:
@@ -1257,7 +1288,9 @@ class NodeHandler(BaseHTTPRequestHandler):
                     exe = sys.executable
                     params = f'"{str(BASE / "machine_app.py")}"'
                     wd = str(BASE)
-                ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, params, wd, 1)
+                rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, params, wd, 1)
+                if int(rc) <= 32:
+                    raise RuntimeError(f"yukseltme basarisiz/reddedildi (ShellExecute rc={int(rc)})")
                 log_line(f"elevate requested exe={exe}")
                 self._json({"ok": True, "elevating": True})
             except Exception as e:
@@ -1266,6 +1299,7 @@ class NodeHandler(BaseHTTPRequestHandler):
         if not self.path.startswith("/api/action"):
             self._json({"error": "not found"}, 404)
             return
+        body = {}
         try:
             ln = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(ln).decode() or "{}")
@@ -1294,7 +1328,12 @@ class NodeHandler(BaseHTTPRequestHandler):
             self._json({"ok": True, "pid": pid, "action": act, "name": name})
         except Exception as e:
             try:
-                con = db(); store_action(con, int(body.get("pid",0) or 0), str(body.get("name","?")), str(body.get("action","?")), "error", str(e)); con.close()
+                b = body if isinstance(body, dict) else {}
+                con = db()
+                try:
+                    store_action(con, int(b.get("pid",0) or 0), str(b.get("name","?")), str(b.get("action","?")), "error", str(e))
+                finally:
+                    con.close()
             except Exception:
                 pass
             self._json({"error": str(e)}, 400)

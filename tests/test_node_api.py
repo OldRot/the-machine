@@ -308,6 +308,24 @@ class TestPostEndpoints(ApiBase):
                 _time.sleep(0.02)
         self.assertEqual(said, ["Hello!"])
 
+    def test_chat_wait_speaks_synchronously(self):
+        said = []
+        with mock.patch.object(node, "chat_answer", return_value="Merhaba!"), \
+                mock.patch.object(node, "translate_en", return_value="Hello!"), \
+                mock.patch.object(node.machine_tts, "available", return_value=True), \
+                mock.patch.object(node.machine_tts, "speak", lambda text, play=True: said.append(text)):
+            code, body = self.post("/api/chat", {"text": "selam", "wait": True})
+        self.assertEqual(code, 200)
+        self.assertTrue(body["speak_done"])
+        self.assertFalse(body["speak_queued"])
+        self.assertEqual(said, ["Hello!"])  # yanit dondugunde seslendirme bitmis olur
+        self.assertEqual(node.SPEAK_BUSY["n"], 0)
+
+    def test_speak_status_has_busy(self):
+        code, body = self.get("/api/speak")
+        self.assertEqual(code, 200)
+        self.assertIn("busy", body)
+
     def test_chat_error_reported(self):
         with mock.patch.object(node, "chat_answer", side_effect=RuntimeError("ollama yok")):
             code, body = self.post("/api/chat", {"text": "selam"})

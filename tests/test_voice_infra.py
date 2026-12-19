@@ -193,6 +193,18 @@ class TestVadSegmenter(unittest.TestCase):
             self.assertIsNone(seg.feed([0.0] * self.BLOCK, False))
         self.assertEqual(seg.buf, [])
 
+    def test_reset_clears_speaking_state(self):
+        # Yanki sonrasi: konusma ortasindayken sifirlaninca temiz baslar.
+        seg = voice.VadSegmenter(16000)
+        seg.feed([0.1] * self.BLOCK, True)
+        self.assertTrue(seg.speaking)
+        self.assertTrue(seg.buf)
+        seg.reset()
+        self.assertFalse(seg.speaking)
+        self.assertEqual(seg.buf, [])
+        self.assertEqual(seg.speech_s, 0.0)
+        self.assertIsNone(seg.feed([0.0] * self.BLOCK, False))
+
 
 class TestVoiceErrorPaths(unittest.TestCase):
     class BoomSTT(voice.FasterWhisperSTT):

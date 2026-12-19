@@ -26,8 +26,12 @@ BOOK = CommandBook()
 
 
 def chat_turn(text):
-    """Sohbet turu: node /api/chat (Turkce yanit; TTS Ingilizce seslendirir)."""
-    body = json.dumps({"text": text, "speak": True}).encode()
+    """Sohbet turu: node /api/chat (Turkce yanit; TTS Ingilizce seslendirir).
+
+    wait=True: node yaniti TTS bitene kadar bekletir; boylece donusumuzde
+    mikrofon tamponu guvenle temizlenir (yanki korumasi).
+    """
+    body = json.dumps({"text": text, "speak": True, "wait": True}).encode()
     req = urllib.request.Request(
         CONFIG["node_api"] + "/api/chat", data=body,
         headers={"Content-Type": "application/json"}, method="POST")
@@ -305,6 +309,13 @@ class VadSegmenter:
         self.speech_s = 0.0
         return seg or None
 
+    def reset(self):
+        """Tamponu ve konusma durumunu sifirla (yanki sonrasi temiz baslangic)."""
+        self.buf = []
+        self.speaking = False
+        self.silence = 0.0
+        self.speech_s = 0.0
+
 
 def live_loop(pipe: VoicePipeline, *, ptt=False, wav_path=None, model_name=None, chat=False):
     """Gercek mikrofon zinciri.
@@ -406,7 +417,16 @@ def live_loop(pipe: VoicePipeline, *, ptt=False, wav_path=None, model_name=None,
         intent = pipe.process_text(text, stt_confidence=conf)
         if intent is None:
             if chat:
+                if conf < float(CONFIG.get("min_stt_confidence", 0.55)):
+                    # Dusuk guvenli metinle sohbete girme: model anlamsiz metni
+                    # buyutup kendi kendine konusma dongusu yaratabiliyordu.
+                    print(f"[voice] dusuk guven ({conf:.2f}); sohbet atlandi", flush=True)
+                    return
                 print_chat(text)
+                # Yanki korumasi: TTS bitti (wait modu); kendi sesimizin
+                # kaydettigi segmentleri at ve segmenteri sifirla.
+                pending.clear()
+                segmenter.reset()
             return
         print(f"[voice] intent: {intent.command_id} score={intent.score:.2f} action={intent.action}", flush=True)
         try:

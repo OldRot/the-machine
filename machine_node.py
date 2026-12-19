@@ -657,7 +657,7 @@ def chat_answer(text, model=None):
         hist = list(CHAT_HISTORY)
     ctx = "".join(("KULLANICI" if r == "user" else "MACHINE") + ": " + t + "\n" for r, t in hist)
     prompt = ("Sen MACHINE'sin: kullanicinin kendi bilgisayarinda calisan yerel bir operator asistani. "
-              "Kisa, net, samimi Turkce konus. Bilmedigini uydurma. Su an: " + ts() + ".\n\n"
+              "Kisa, net, samimi Turkce konus; en fazla 2-3 cumle. Bilmedigini uydurma. Su an: " + ts() + ".\n\n"
               + (("ONCEKI KONUSMA:\n" + ctx + "\n") if ctx else "")
               + "KULLANICI:\n" + str(text) + "\n\nMACHINE:")
     ans = ollama_generate(prompt, model=model, timeout=120)
@@ -672,6 +672,21 @@ def translate_en(text, model=None):
     model = model or CHAT_MODEL
     prompt = ("Translate the following Turkish text to English. Output ONLY the translation.\n\n" + str(text))
     return ollama_generate(prompt, model=model, timeout=120)
+
+# TTS calarken voice katmani bunu gorup mikrofonu temizler (yanki dongusu).
+SPEAK_BUSY = {"n": 0}
+SPEAK_LOCK = threading.Lock()
+
+def _speak_guard(text):
+    with SPEAK_LOCK:
+        SPEAK_BUSY["n"] += 1
+    try:
+        machine_tts.speak(text, play=True)
+    except Exception as e:
+        log_line(f"tts hata: {e}")
+    finally:
+        with SPEAK_LOCK:
+            SPEAK_BUSY["n"] -= 1
 
 # ---------------------------- rendering ----------------------------
 
@@ -1271,7 +1286,9 @@ class NodeHandler(BaseHTTPRequestHandler):
                     self._json({"error": str(e)}, 500); return
             self._json({"path": str(LOG_PATH), "count": len(lines), "lines": lines})
         elif self.path.startswith("/api/speak"):
-            self._json({"available": machine_tts.available(), "voice": machine_tts.DEFAULT_VOICE})
+            with SPEAK_LOCK:
+                busy = SPEAK_BUSY["n"] > 0
+            self._json({"available": machine_tts.available(), "voice": machine_tts.DEFAULT_VOICE, "busy": busy})
         else:
             self._json({"error": "not found"}, 404)
     def do_POST(self):
@@ -1298,21 +1315,24 @@ class NodeHandler(BaseHTTPRequestHandler):
                 answer = chat_answer(text)
                 spoken = ""
                 speak_queued = False
+                speak_done = False
                 if body.get("speak", True) and answer and machine_tts.available():
                     try:
                         spoken = translate_en(answer) or ""
                     except Exception:
                         spoken = ""
                     src = spoken or answer
-                    def _say(s=src):
-                        try:
-                            machine_tts.speak(s, play=True)
-                        except Exception as e:
-                            log_line(f"tts hata: {e}")
-                    threading.Thread(target=_say, daemon=True).start()
-                    speak_queued = True
+                    if body.get("wait"):
+                        # senkron: ses bitene kadar yaniti beklet (voice katmani
+                        # yanit dondugunde mikrofon tamponunu guvenle temizler).
+                        _speak_guard(src)
+                        speak_done = True
+                    else:
+                        threading.Thread(target=_speak_guard, args=(src,), daemon=True).start()
+                        speak_queued = True
                 self._json({"ok": True, "answer": answer, "spoken": spoken,
-                            "speak_queued": speak_queued, "model": CHAT_MODEL})
+                            "speak_queued": speak_queued, "speak_done": speak_done,
+                            "model": CHAT_MODEL})
             except Exception as e:
                 self._json({"ok": False, "error": str(e)}, 400)
             return
@@ -1327,12 +1347,7 @@ class NodeHandler(BaseHTTPRequestHandler):
                 if not machine_tts.available():
                     self._json({"ok": False, "available": False, "error": "TTS kurulu degil (.tts/venv veya agirliklar yok)"})
                     return
-                def _say():
-                    try:
-                        machine_tts.speak(text, play=True)
-                    except Exception as e:
-                        log_line(f"tts hata: {e}")
-                threading.Thread(target=_say, daemon=True).start()
+                threading.Thread(target=_speak_guard, args=(text,), daemon=True).start()
                 self._json({"ok": True, "queued": True, "available": True})
             except Exception as e:
                 self._json({"error": str(e)}, 400)

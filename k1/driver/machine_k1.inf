@@ -1,0 +1,51 @@
+; machine_k1.inf - THE MACHINE K1 sensör sürücüsü (KMDF, yalnız test imzalı).
+; Kurulum: WDK kurulduktan sonra devcon/pnputil ile root\machine_k1 aygıtı olarak.
+; Üretim imzası YOKTUR; test-signing + yeniden başlatma olmadan yüklenmez.
+
+[Version]
+Signature   = "$WINDOWS$"
+Class       = System
+ClassGuid   = {4D36E97D-E325-11CE-BFC1-08002BE10318}
+Provider    = %ProviderName%
+DriverVer   = 12/19/2026,0.1.0.0
+CatalogFile = machine_k1.cat
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+%ProviderName% = MachineK1, NTamd64
+
+[MachineK1.NTamd64]
+%DeviceName% = MachineK1_Install, root\machine_k1
+
+[MachineK1_Install.NT]
+CopyFiles = MachineK1_CopyFiles
+
+[MachineK1_Install.NT.Services]
+AddService = MachineK1, %SPSVCINST_ASSOCSERVICE%, MachineK1_Service_Inst
+
+[MachineK1_Install.NT.Wdf]
+KmdfService = MachineK1, MachineK1_wdfsect
+
+[MachineK1_CopyFiles]
+machine_k1.sys
+
+[MachineK1_Service_Inst]
+DisplayName    = %ServiceDesc%
+ServiceType    = %SERVICE_KERNEL_DRIVER%
+StartType      = %SERVICE_DEMAND_START%
+ErrorControl   = %SERVICE_ERROR_NORMAL%
+ServiceBinary  = %12%\machine_k1.sys
+
+[MachineK1_wdfsect]
+KmdfLibraryVersion = 1.15
+
+[Strings]
+ProviderName          = "The Machine Project"
+DeviceName            = "THE MACHINE K1 Sensor"
+ServiceDesc           = "THE MACHINE K1 kernel sensor (test)"
+SPSVCINST_ASSOCSERVICE = 0x00000002
+SERVICE_KERNEL_DRIVER = 1
+SERVICE_DEMAND_START  = 3
+SERVICE_ERROR_NORMAL  = 1

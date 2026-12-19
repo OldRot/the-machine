@@ -49,12 +49,14 @@ Kanıt (son): commitler `496b949` (K0), `01cdf70` (Faz2 UI), `0221e01` (Faz3 yü
 - [ ] Tek tık başlat/durdur akışı (script/kısayol).
 - [x] README/ROADMAP sürüm senkronu (bu güncelleme).
 
-## Faz 6 - K1 Kernel sürücü (KMDF) (v0.5) [KARAR KAPISI]
-Başlamadan önce ROT onayı şart: test-signing/Secure Boot/HVCI etkisi, risk kabulü.
-- KMDF iskelet + device interface + ring buffer + IOCTL.
-- Process/thread/image-load notify callback -> node.
-- Self-protect (ObRegisterCallbacks) sadece kendi süreç.
-- Fail-safe: user-mode fallback.
+## Faz 6 - K1 Kernel sürücü (KMDF) (v0.5) [BAŞLADI]
+Risk kabulü: kullanıcı 2026-12-19'da onay verdi (test-signing/Secure Boot/HVCI etkisi belgelendi).
+- [x] KMDF iskelet + ring buffer + IOCTL (`k1/driver/machine_k1.c`) + ortak ABI header + INF.
+- [x] Fail-safe tasarım: veto yok, legacy notify fallback, user-mode fallback.
+- [ ] Build hattı (vcxproj + build.ps1) - WDK kurulunca.
+- [ ] Process/thread/image-load notify -> node (user-mode istemci).
+- [ ] Test imzalama + yükleme kanıtı (kullanıcı adımları: WDK, testsigning, reboot).
+- [ ] Self-protect (ObRegisterCallbacks) sadece kendi süreç.
 
 ## Faz 7 - K2 Genişletme (v0.9) [K1 sonrası]
 - Minifilter (dosya olayları).

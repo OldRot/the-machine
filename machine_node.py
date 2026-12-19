@@ -282,6 +282,29 @@ def store_action(con: sqlite3.Connection, pid: int, name: str, action: str, resu
                 (ts(), int(pid), str(name), str(action), str(result), str(detail)))
     con.commit()
 
+# ---------------------------- db bakim (retention) ----------------------------
+
+RETENTION_EVENTS_MAX = 50000
+RETENTION_SNAPSHOTS_MAX = 20000
+
+def prune_db(con: sqlite3.Connection, events_max: int = RETENTION_EVENTS_MAX, snapshots_max: int = RETENTION_SNAPSHOTS_MAX) -> dict:
+    """Eski olay/anlik goruntusu kayitlarini ID tabanli budar; DB sinirsiz buyumesin.
+
+    Audit (actions) tablosuna DOKUNMAZ. En yeni kayitlar her zaman korunur.
+    Dondurulen: tablo basina silinen satir sayisi.
+    """
+    removed = {}
+    for table, cap in (("events", int(events_max)), ("snapshots", int(snapshots_max))):
+        row = con.execute("SELECT MAX(id) FROM " + table).fetchone()
+        mx = (row[0] or 0) if row else 0
+        if mx > cap:
+            cur = con.execute("DELETE FROM " + table + " WHERE id <= ?", (mx - cap,))
+            removed[table] = cur.rowcount
+        else:
+            removed[table] = 0
+    con.commit()
+    return removed
+
 def list_actions(limit: int = 50) -> list[dict]:
     con = db()
     rows = con.execute("SELECT t,pid,name,action,result,detail FROM actions ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall()
@@ -853,6 +876,7 @@ NODE_LOCK = threading.Lock()
 def _node_worker(interval):
     con = db()
     prev_procs = {}; prev_listeners = []; prev_remotes = []; recent = []
+    loop_n = 0
     while True:
         try:
             sysinfo = collect_system(); procs = collect_processes(); conns = collect_connections()
@@ -907,6 +931,12 @@ def _node_worker(interval):
                 store_events(con, events)
             summary = build_summary(sysinfo, procs, conns, events)
             store_snapshot(con, summary)
+            loop_n += 1
+            if loop_n % 150 == 1:  # ~10 dakikada bir (4 sn aralikla): DB bakimi
+                try:
+                    prune_db(con)
+                except Exception:
+                    pass
             top = [{"pid": p.pid, "name": p.name, "cpu": round(p.cpu, 1), "mem_rss": p.mem_rss, "mem_mb": round(p.mem_rss / 1048576, 1), "exe": p.exe, "username": p.username} for p in top_processes(procs, 20)]
             fg = get_foreground_window()
             startups = list_startup_entries() if not prev_procs else NODE_STATE.get("startups", [])

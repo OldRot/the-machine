@@ -755,10 +755,13 @@ def _chat_prompt(text):
         hist = list(CHAT_HISTORY)
     ctx = "".join(("KULLANICI" if r == "user" else "MACHINE") + ": " + t + "\n" for r, t in hist)
     hints = _command_hints()
-    return ("Sen MACHINE'sin: kullanicinin kendi bilgisayarinda calisan yerel bir operator asistani. "
-            "Kisa, net, samimi Turkce konus; en fazla 2-3 cumle, kendini tekrar etme. Bilmedigini uydurma. Su an: " + ts() + ".\n"
-            + (("Kullanici sana sesli komutlarla da hitap edebilir; ornekler: " + hints + ".\n") if hints else "")
-            + "\n" + (("ONCEKI KONUSMA:\n" + ctx + "\n") if ctx else "")
+    return ("Sen MACHINE'sin: kullanıcının kendi bilgisayarında çalışan yerel bir operatör asistanısın.\n"
+            "Türkçeyi doğru imla ve dilbilgisiyle kullan; uydurma kelime veya çekim üretme.\n"
+            "Kısa, net ve samimi ol: en fazla 2-3 cümle yaz, kendini tekrar etme.\n"
+            "Bilmediğini uydurma; emin değilsen kullanıcıya sor. Şu an: " + ts() + ".\n"
+            + (("Kullanıcı sana sesli komutlarla da hitap edebilir; örnekler: " + hints + ".\n") if hints else "")
+            + ("İyi yanıt örneği: \"Merhaba! Ben MACHINE, bu bilgisayarda çalışan yerel asistanınım. Ne yapmamı istersin?\"\n")
+            + "\n" + (("ÖNCEKİ KONUŞMA (yalnız bağlam içindir; üslup kuralları her zaman geçerli):\n" + ctx + "\n") if ctx else "")
             + "KULLANICI:\n" + str(text) + "\n\nMACHINE:")
 
 def _chat_record(text, ans):

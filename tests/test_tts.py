@@ -40,6 +40,25 @@ class TestAvailable(unittest.TestCase):
     def test_bool(self):
         self.assertIsInstance(tts.available(), bool)
 
+    def test_env_override_points_to_install(self):
+        # Exe modunda .tts paket klasorunde degildir; THEMACHINE_TTS_DIR ile
+        # gercek kurulum gosterilebilir (baslatici bunu ayarlar).
+        import os
+        import tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "venv" / "Scripts").mkdir(parents=True)
+            (Path(d) / "venv" / "Scripts" / "python.exe").write_text("")
+            (Path(d) / "weights").mkdir()
+            (Path(d) / "weights" / "model.safetensors").write_text("")
+            (Path(d) / "caramel-2-torch").mkdir()
+            (Path(d) / "caramel-2-torch" / "caramel_torch.py").write_text("")
+            with mock.patch.dict(os.environ, {"THEMACHINE_TTS_DIR": d}):
+                self.assertTrue(tts.available())
+                self.assertEqual(tts.tts_dir(), Path(d))
+            # ortam degiskeni yokken eksik kurulum (bu depoda .tts varsa true olabilir)
+            self.assertIsInstance(tts.available(), bool)
+
 
 if __name__ == "__main__":
     unittest.main()

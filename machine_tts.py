@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -26,11 +27,15 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-TTS_DIR = ROOT / ".tts"
-VENV_PY = TTS_DIR / "venv" / "Scripts" / "python.exe"
-REPO = TTS_DIR / "caramel-2-torch"
-WEIGHTS = TTS_DIR / "weights"
-OUT_DIR = TTS_DIR / "out"
+
+def tts_dir() -> Path:
+    """TTS kurulum klasoru: THEMACHINE_TTS_DIR ile degistirilebilir.
+
+    Exe (frozen) modunda ROOT paket klasorudur; gercek .tts kurulumu proje
+    kokunde olabilecegi icin baslatici bu degiskeni ayarlar.
+    """
+    return Path(os.environ.get("THEMACHINE_TTS_DIR") or (ROOT / ".tts"))
+
 MARKER = "###TTS "
 READY_MARKER = "###TTS-READY "
 DEFAULT_VOICE = "caramel-2-female"
@@ -40,10 +45,11 @@ TONES = ("normal", "thinking", "happy", "excited", "serious", "shout")
 
 def available() -> bool:
     """TTS kurulumu tam mi? (venv + model agirliklari + port kodu)"""
+    d = tts_dir()
     return (
-        VENV_PY.exists()
-        and (WEIGHTS / "model.safetensors").exists()
-        and (REPO / "caramel_torch.py").exists()
+        (d / "venv" / "Scripts" / "python.exe").exists()
+        and (d / "weights" / "model.safetensors").exists()
+        and (d / "caramel-2-torch" / "caramel_torch.py").exists()
     )
 
 
@@ -79,9 +85,9 @@ class TTSWorker:
     """
 
     def __init__(self, python=None, script=None, cwd=None):
-        self._py = str(python or VENV_PY)
+        self._py = str(python or (tts_dir() / "venv" / "Scripts" / "python.exe"))
         self._script = str(script or Path(__file__).resolve())
-        self._cwd = str(cwd or REPO)
+        self._cwd = str(cwd or (tts_dir() / "caramel-2-torch"))
         self._proc = None
         self._lock = threading.Lock()
 
@@ -160,7 +166,8 @@ def speak(text: str, tone: str = "normal", play: bool = True) -> list[Path]:
         return []
     if tone not in TONES:
         tone = "normal"
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    out_dir = tts_dir() / "out"
+    out_dir.mkdir(parents=True, exist_ok=True)
     wavs = []
     for i, chunk in enumerate(chunk_text(text)):
         res = _WORKER.synth(chunk, tone)
@@ -175,14 +182,15 @@ def speak(text: str, tone: str = "normal", play: bool = True) -> list[Path]:
 
 def worker_main():
     """`.tts\\venv` icinde calisir: modeli yukler, stdin'den JSON satirlari isler."""
-    sys.path.insert(0, str(REPO))
+    sys.path.insert(0, str(tts_dir() / "caramel-2-torch"))
     import torch  # noqa: F401
     from caramel_torch import CaramelEngine
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     dtype = "bf16" if device == "cuda" else "fp32"
-    engine = CaramelEngine(weights_dir=WEIGHTS, device=device, dtype_name=dtype)
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    engine = CaramelEngine(weights_dir=tts_dir() / "weights", device=device, dtype_name=dtype)
+    out_dir = tts_dir() / "out"
+    out_dir.mkdir(parents=True, exist_ok=True)
     print(READY_MARKER + json.dumps({"ok": True, "ready": True, "device": device, "dtype": dtype}), flush=True)
 
     for line in sys.stdin:
@@ -191,7 +199,7 @@ def worker_main():
             continue
         try:
             req = json.loads(line)
-            out = OUT_DIR / f"tts_{int(time.time() * 1000)}.wav"
+            out = out_dir / f"tts_{int(time.time() * 1000)}.wav"
             path, seconds, took = engine.generate(
                 req["text"],
                 voice=DEFAULT_VOICE,
@@ -229,3 +237,4 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+

@@ -264,7 +264,10 @@ async function chatStream(text) {
       try { j = JSON.parse(raw); } catch { continue; }
       if (j.chunk) { lineEl.textContent += j.chunk; el.chat.scrollTop = el.chat.scrollHeight; }
       if (j.error) addChat('MACHINE', j.error, 'err');
-      if (j.done && j.spoken) addChat('SES', j.spoken, 'tts');
+      if (j.done) {
+        if (j.spoken) addChat('SES', j.spoken, 'tts');
+        else if (!state.tts) addChat('SES', 'TTS kurulu değil', 'sys');
+      }
     }
   }
   if (!lineEl.textContent) lineEl.textContent = '…';

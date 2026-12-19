@@ -1,6 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 
-datas = [('frontend', 'frontend')]
+datas = [('frontend', 'frontend'), ('machine_tts.py', '.')]
 binaries = []
 hiddenimports = []
 

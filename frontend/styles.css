@@ -193,7 +193,7 @@ button{cursor:pointer}
   position:relative;z-index:1;
   height:100dvh;height:100vh;
   display:grid;
-  grid-template-rows:56px minmax(0,1fr) 120px 26px;
+  grid-template-rows:56px minmax(0,1fr) 26px;
   gap:12px;
   padding:0 18px 10px;
   opacity:0;visibility:hidden;
@@ -242,9 +242,21 @@ button{cursor:pointer}
 .icon-btn[aria-pressed="false"] .ico-off{display:block}
 
 .layout{
-  display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:12px;
+  display:grid;
+  grid-template-columns:300px minmax(0,1fr) 380px;
+  grid-template-areas:"log feed rail";
+  gap:12px;
   min-height:0;min-width:0;
 }
+.rail-left{grid-area:log;min-height:0;display:flex;flex-direction:column}
+.rail-right{
+  grid-area:rail;min-height:0;display:flex;flex-direction:column;gap:12px;
+  overflow-y:auto;overflow-x:hidden;padding-right:2px;
+  scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.14) transparent;
+}
+.rail-right::-webkit-scrollbar{width:4px}
+.rail-right::-webkit-scrollbar-thumb{background:rgba(255,255,255,.14)}
+.feed-panel{grid-area:feed}
 .feed-panel{
   display:flex;flex-direction:column;min-width:0;min-height:0;
   background:linear-gradient(180deg,rgba(15,17,18,.92),rgba(7,9,10,.95));
@@ -369,15 +381,8 @@ button{cursor:pointer}
 .feed-note{color:var(--dim)}
 
 /* ============================================================
-   SIDEBAR CARDS
+   RAILS / CARDS
    ============================================================ */
-.sidebar{
-  min-height:0;display:flex;flex-direction:column;gap:12px;
-  overflow-y:auto;overflow-x:hidden;padding-right:2px;
-  scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.14) transparent;
-}
-.sidebar::-webkit-scrollbar{width:4px}
-.sidebar::-webkit-scrollbar-thumb{background:rgba(255,255,255,.14)}
 .card{
   background:linear-gradient(180deg,rgba(15,17,18,.9),rgba(9,11,12,.88));
   border:1px solid var(--line);
@@ -492,7 +497,7 @@ button{cursor:pointer}
    LOG + FOOT
    ============================================================ */
 .log-panel{
-  display:flex;flex-direction:column;min-height:0;overflow:hidden;
+  display:flex;flex-direction:column;min-height:0;overflow:hidden;height:100%;
   background:linear-gradient(180deg,rgba(13,15,16,.92),rgba(7,9,10,.94));
   border:1px solid var(--line);
 }
@@ -593,12 +598,12 @@ button{cursor:pointer}
    RESPONSIVE
    ============================================================ */
 @media (max-width:1220px){
-  .layout{grid-template-columns:minmax(0,1fr) 332px}
+  .layout{grid-template-columns:260px minmax(0,1fr) 332px}
   .poi-number{font-size:25px}
   .brand-text small{display:none}
 }
 @media (max-height:850px) and (min-width:981px){
-  .app{grid-template-rows:50px minmax(0,1fr) 96px 0;gap:10px;padding-bottom:6px}
+  .app{grid-template-rows:50px minmax(0,1fr) 0;gap:10px;padding-bottom:6px}
   .app-foot{display:none}
   .subject-top{padding:9px 10px}
   .number-block{padding:7px 10px 8px}
@@ -618,11 +623,11 @@ button{cursor:pointer}
   }
   .topbar{margin:0 -12px;padding:0 12px}
   .top-status{display:none}
-  .layout{grid-template-columns:1fr;gap:10px}
+  .layout{grid-template-columns:1fr;grid-template-areas:"feed" "rail" "log";gap:10px}
   .feed-panel{min-height:0}
   .feed-body{display:block;height:auto;background:#000}
   .stage{width:100%;height:auto;aspect-ratio:16/9;margin:0 auto}
-  .sidebar{display:grid;grid-template-columns:1fr 1fr;gap:10px;overflow:visible;padding-right:0;align-items:start}
+  .rail-right{display:grid;grid-template-columns:1fr 1fr;gap:10px;overflow:visible;padding-right:0;align-items:start}
   .controls{grid-column:1 / -1}
   .log-panel{height:160px}
   .app-foot{display:none}
@@ -630,7 +635,7 @@ button{cursor:pointer}
   .boot-reticle{display:none}
 }
 @media (max-width:680px){
-  .sidebar{grid-template-columns:1fr}
+  .rail-right{grid-template-columns:1fr}
   .controls{grid-column:auto}
   .brand-text{font-size:11px}
   .clock span:last-child{display:none}

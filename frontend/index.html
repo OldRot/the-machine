@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <title>THE MACHINE — Local Node</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%23050607'/%3E%3Crect x='4.5' y='4.5' width='7' height='7' fill='none' stroke='%23e8e8e2'/%3E%3Crect x='6.5' y='6.5' width='3' height='3' fill='%23e8e8e2'/%3E%3C/svg%3E">
   <meta name="description" content="Person of Interest esinli, tamamen yerel çalışan yüz takip terminali. Kamera görüntüsü cihazdan ayrılmaz.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%23050607'/%3E%3Crect x='4.5' y='4.5' width='7' height='7' fill='none' stroke='%23e8e8e2'/%3E%3Crect x='6.5' y='6.5' width='3' height='3' fill='%23e8e8e2'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="fonts.css">
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -186,8 +186,8 @@
         </footer>
       </section>
 
-      <!-- SIDEBAR -->
-      <aside class="sidebar">
+      <!-- SAĞ RAY -->
+      <aside class="rail-right">
 
         <section class="card dossier" aria-label="Şüpheli dosyası">
           <header class="card-head">
@@ -259,16 +259,18 @@
           </div>
         </section>
       </aside>
-    </main>
 
-    <!-- LOG -->
-    <section class="log-panel" aria-label="Makine günlüğü">
-      <header class="log-head">
-        <span class="card-label"><i class="rec-dot"></i> MACHINE LOG</span>
-        <span class="log-meta" id="logMeta">NODE 0x7F · UPTIME 00:00:00</span>
-      </header>
-      <div class="log-body" id="logBody" aria-live="polite"></div>
-    </section>
+      <!-- SOL RAY: olay akisi -->
+      <aside class="rail-left">
+        <section class="log-panel" aria-label="Makine günlüğü">
+          <header class="log-head">
+            <span class="card-label"><i class="rec-dot"></i> MACHINE LOG</span>
+            <span class="log-meta" id="logMeta">NODE 0x7F · UPTIME 00:00:00</span>
+          </header>
+          <div class="log-body" id="logBody" aria-live="polite"></div>
+        </section>
+      </aside>
+    </main>
 
     <footer class="app-foot">
       <span>LOCAL NODE · REAL TELEMETRY · NO EXTERNAL DATABASES · ALL PROCESSING LOCAL</span>

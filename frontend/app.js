@@ -1,36 +1,39 @@
-// THE MACHINE - operatör konsolu
-// Tüm veriler yerel node API'sinden (127.0.0.1:8798) gelir. Uydurma yok:
-// her alan bir uçtan okunur, okunamayan alan "–" gösterir.
+// THE MACHINE - terminal arayüzü
+// Tek veri kaynağı yerel node API'si (127.0.0.1:8798). Her alan gerçek bir uçtan
+// okunur; okunamayan alan "–" gösterir. Uydurma değer yok.
 
 const API = 'http://127.0.0.1:8798';
 const $ = (id) => document.getElementById(id);
 
 const el = {};
 ['boot','bootVersion','bootSteps','bootError','bootErrorMsg','startBtn','app','brandHost',
- 'clockTime','clockDate','hVersion','mUp','mCpu','mRam','sVoice','sEtw','sK1',
- 'sideHost','sideReady','sideVersion','sideUp','sideProc','sideConn',
- 'sumLine','sayForm','sayInput','sayBtn','chat','kernelFilter','adminBox','adminLabel',
- 'timelineTicks','timelineRange','eventList','actForm','actPid','actKind','actStatus','suspRow',
- 'confirmRow','confirmText','confirmYes','confirmNo',
- 'procTag','procBody','logBody','fRules','fLast','fK1']
+ 'themeBtn','kernelFilter','hVersion','adminBox','adminLabel','sVoice','sEtw','sK1',
+ 'sideHost','sideReady','sideVersion','sideUp','mCpu','mRam','sideProc','sideConn','mUp',
+ 'paneTitle','sumLine','viewEvents','eventList','viewProcs','actForm','actPid','actKind',
+ 'actStatus','confirmRow','confirmText','confirmYes','confirmNo','suspRow','procBody',
+ 'procTag','viewLog','logBody','chat','sayForm','sayInput','sayBtn',
+ 'timelineTicks','timelineRange','fRules','fLast','fK1','clockTime','clockDate']
   .forEach((id) => { el[id] = $(id); });
 
-const state = { live: false, seenEvents: new Set(), tts: false, startedAt: '' };
+const state = {
+  live: false,
+  tts: false,
+  seen: new Set(),
+  startedAt: '',
+  pending: null,
+};
 
 const pad = (n, l = 2) => String(Math.trunc(Math.abs(n))).padStart(l, '0');
-const esc = (s) => String(s ?? '').replace(/[<>&]/g, '');
 
-// ------------------------------------------------------------------ http
-async function jget(path) {
-  const r = await fetch(API + path, { cache: 'no-store', signal: AbortSignal.timeout(4000) });
-  if (!r.ok) throw new Error('http ' + r.status);
-  return r.json();
-}
-async function jpost(path, body, timeoutMs = 6000) {
-  const r = await fetch(API + path, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body || {}), signal: AbortSignal.timeout(timeoutMs),
-  });
+// ------------------------------------------------------------------ API
+async function api(path, body, timeoutMs = 6000) {
+  const opts = { cache: 'no-store', signal: AbortSignal.timeout(timeoutMs) };
+  if (body !== undefined) {
+    opts.method = 'POST';
+    opts.headers = { 'Content-Type': 'application/json' };
+    opts.body = JSON.stringify(body || {});
+  }
+  const r = await fetch(API + path, opts);
   return r.json();
 }
 
@@ -43,44 +46,46 @@ function tickClock() {
 setInterval(tickClock, 1000);
 tickClock();
 
-// ------------------------------------------------------------------ tema (açık / koyu)
-const themeBtn = $('themeBtn');
-let darkMode = document.documentElement.getAttribute('data-theme') === 'dark';
-function applyTheme(dark) {
-  if (dark) document.documentElement.setAttribute('data-theme', 'dark');
+// ------------------------------------------------------------------ tema
+let lightMode = document.documentElement.getAttribute('data-theme') === 'light';
+function applyTheme(light) {
+  if (light) document.documentElement.setAttribute('data-theme', 'light');
   else document.documentElement.removeAttribute('data-theme');
-  if (themeBtn) themeBtn.textContent = dark ? 'AÇIK' : 'KOYU';
+  el.themeBtn.textContent = light ? 'KOYU' : 'AÇIK';
 }
-applyTheme(darkMode);
-if (themeBtn) themeBtn.addEventListener('click', () => {
-  darkMode = !darkMode;
-  applyTheme(darkMode);
-  try { localStorage.setItem('machine-theme', darkMode ? 'dark' : 'light'); } catch (e) {}
+applyTheme(lightMode);
+el.themeBtn.addEventListener('click', () => {
+  lightMode = !lightMode;
+  applyTheme(lightMode);
+  try { localStorage.setItem('machine-theme', lightMode ? 'light' : 'dark'); } catch (e) {}
 });
 
-// ------------------------------------------------------------------ görünür olunca açılan bölümler
-(function setupReveal() {
-  const els = document.querySelectorAll('.sec, .scp-side-block, .scp-doc-title, .scp-notice');
-  if (!('IntersectionObserver' in window)) { els.forEach((e) => e.classList.add('in')); return; }
-  const io = new IntersectionObserver((entries) => {
-    for (const en of entries) {
-      if (en.isIntersecting) { en.target.classList.add('in'); io.unobserve(en.target); }
-    }
-  }, { threshold: 0.08 });
-  els.forEach((e) => { e.classList.add('reveal'); io.observe(e); });
-})();
+// ------------------------------------------------------------------ görünümler (dosya ağacı)
+const VIEW_TITLES = { events: 'olay-akisi.log', procs: 'surecler.db', log: 'machine.log' };
+function showView(name) {
+  for (const item of document.querySelectorAll('.titem')) {
+    item.classList.toggle('active', item.dataset.view === name);
+  }
+  el.viewEvents.hidden = name !== 'events';
+  el.viewProcs.hidden = name !== 'procs';
+  el.viewLog.hidden = name !== 'log';
+  el.paneTitle.textContent = VIEW_TITLES[name] || name;
+}
+document.querySelectorAll('.titem').forEach((item) => {
+  item.addEventListener('click', (e) => { e.preventDefault(); showView(item.dataset.view); });
+});
 
-// ------------------------------------------------------------------ boot
+// ------------------------------------------------------------------ açılış
 function bootRow(tag, text) {
   const row = document.createElement('div');
   row.className = 'bstep';
-  row.innerHTML = `<span class="st">…</span><span class="tx"></span>`;
-  row.querySelector('.tx').textContent = text;
+  const st = document.createElement('span'); st.className = 'st'; st.textContent = '…';
+  const tx = document.createElement('span'); tx.className = 'tx'; tx.textContent = text;
+  row.append(st, tx);
   el.bootSteps.appendChild(row);
-  const st = row.querySelector('.st');
   return {
     ok() { st.textContent = 'OK'; row.classList.add('ok'); },
-    err(msg) { st.textContent = 'ERR'; row.classList.add('err'); row.querySelector('.tx').textContent = msg; },
+    err(msg) { st.textContent = 'ERR'; row.classList.add('err'); tx.textContent = msg; },
   };
 }
 
@@ -91,22 +96,22 @@ async function bootChecks() {
 
   const rNode = bootRow('NODE', 'Node API 127.0.0.1:8798');
   try {
-    const h = await jget('/health');
+    const h = await api('/api/health');
     el.bootVersion.textContent = 'v' + (h.version || '?');
     el.hVersion.textContent = 'v' + (h.version || '?');
     el.sideVersion.textContent = 'v' + (h.version || '?');
     rNode.ok();
   } catch (e) {
-    rNode.err('node çalışmıyor (' + e.message + ') - serve.cmd ile başlat');
-    el.bootErrorMsg.textContent = 'Node API erişilemiyor. Önce `serve.cmd` ya da `python machine_node.py serve` çalıştır.';
+    rNode.err('node çalışmıyor (' + e.message + ')');
+    el.bootErrorMsg.textContent = 'NODE ERİŞİLEMİYOR // serve.cmd ile başlat';
     el.bootError.hidden = false;
     el.startBtn.disabled = false;
     return false;
   }
 
-  const rVoice = bootRow('SES', 'Ses motoru');
+  const rVoice = bootRow('SES', 'Ses motoru (Caramel-2)');
   try {
-    const s = await jget('/api/speak');
+    const s = await api('/api/speak');
     state.tts = !!s.available;
     if (s.available) rVoice.ok();
     else rVoice.err('kurulu değil');
@@ -116,13 +121,15 @@ async function bootChecks() {
   return true;
 }
 
-async function startConsole() {
+async function start() {
   if (!(await bootChecks())) return;
   state.live = true;
-  state.startedAt = `${pad(new Date().getHours())}:${pad(new Date().getMinutes())}`;
+  const d = new Date();
+  state.startedAt = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
   el.boot.classList.add('is-gone');
   el.app.setAttribute('aria-hidden', 'false');
-  setSensor(el.sVoice, state.tts);
+  setChip(el.sVoice, state.tts);
+  addChat('info', 'console');
   pollState();
   pollLog();
   setInterval(pollState, 2000);
@@ -130,43 +137,50 @@ async function startConsole() {
 }
 
 // ------------------------------------------------------------------ rozetler
-function setSensor(elm, on, warn = false) {
-  if (!elm) return;
-  elm.classList.toggle('on', !!on && !warn);
-  elm.classList.toggle('warn', !!warn);
+function setChip(chip, on, warn = false) {
+  if (!chip) return;
+  chip.classList.toggle('on', !!on && !warn);
+  chip.classList.toggle('warn', !!warn);
 }
 
 // ------------------------------------------------------------------ olaylar
-function logEventLine(severity, title, kind = '') {
+function eventKind(kind) {
+  const k = String(kind || '');
+  if (k.startsWith('k1_')) return 'k1';
+  if (k.startsWith('rule_')) return 'rule';
+  return 'proc';
+}
+
+function addEvent(severity, title, kind = '') {
   const row = document.createElement('div');
   row.className = 'ev';
   row.dataset.kind = kind;
   const t = new Date();
   row.innerHTML = `<span class="t">${pad(t.getHours())}:${pad(t.getMinutes())}:${pad(t.getSeconds())}</span>` +
-    `<span class="sev ${esc(severity)}">${esc(String(severity).toUpperCase())}</span><span class="m"></span>`;
+    `<span class="sev ${escapeHtml(severity)}">${escapeHtml(String(severity).toUpperCase())}</span><span class="m"></span>`;
   row.querySelector('.m').textContent = title;
   el.eventList.prepend(row);
-  while (el.eventList.children.length > 60) el.eventList.lastChild.remove();
+  while (el.eventList.children.length > 80) el.eventList.lastChild.remove();
   applyFilter(row);
   timelineTick(severity);
   if (severity === 'critical') flashAlert();
 }
 
+function escapeHtml(s) { return String(s ?? '').replace(/[<>&]/g, ''); }
+
 function applyFilter(row) {
-  const f = el.kernelFilter ? el.kernelFilter.value : '';
+  const f = el.kernelFilter.value;
   row.style.display = (!f || row.dataset.kind === f) ? '' : 'none';
 }
-
-if (el.kernelFilter) el.kernelFilter.addEventListener('change', () => {
+el.kernelFilter.addEventListener('change', () => {
   for (const row of el.eventList.children) applyFilter(row);
 });
 
 function timelineTick(severity) {
-  if (!el.timelineTicks) return;
   const i = document.createElement('i');
-  i.style.height = ({ critical: 14, high: 11, medium: 8 }[severity] || 5) + 'px';
+  i.style.height = ({ critical: 13, high: 10, medium: 7 }[severity] || 4) + 'px';
   el.timelineTicks.appendChild(i);
-  while (el.timelineTicks.children.length > 120) el.timelineTicks.firstChild.remove();
+  while (el.timelineTicks.children.length > 110) el.timelineTicks.firstChild.remove();
 }
 
 function flashAlert() {
@@ -177,57 +191,54 @@ function flashAlert() {
 // ------------------------------------------------------------------ /api/state
 async function pollState() {
   let data;
-  try { data = await jget('/api/state'); }
-  catch (e) { return; }
+  try { data = await api('/api/state'); } catch (e) { return; }
   const s = data.summary || {};
   const up = data.uptime_s || 0;
   const uptxt = `${pad(up / 3600)}:${pad((up / 60) % 60)}`;
-  el.mCpu.textContent = s.cpu_pct != null ? '%' + Number(s.cpu_pct).toFixed(1) : '–';
-  el.mRam.textContent = s.ram_pct != null ? '%' + Number(s.ram_pct).toFixed(1) : '–';
-  el.mUp.textContent = uptxt;
-  el.sideUp.textContent = uptxt;
+
+  el.brandHost.textContent = (data.version ? 'v' + data.version : '') + (s.host ? ' · ' + s.host : '');
   el.sideHost.textContent = s.host || '–';
   el.sideReady.textContent = data.ready ? 'hazır' : 'bekliyor';
+  el.sideUp.textContent = uptxt;
+  el.mUp.textContent = uptxt;
+  el.mCpu.textContent = s.cpu_pct != null ? '%' + Number(s.cpu_pct).toFixed(1) : '–';
+  el.mRam.textContent = s.ram_pct != null ? '%' + Number(s.ram_pct).toFixed(1) : '–';
   el.sideProc.textContent = data.proc_count ?? '–';
   el.sideConn.textContent = s.conn_count ?? '–';
-  el.brandHost.textContent = (data.version ? 'v' + data.version : '') + (s.host ? ' · ' + s.host : '');
-  if (data.version) { el.sideVersion.textContent = 'v' + data.version; el.hVersion.textContent = 'v' + data.version; }
-  const adm = data.admin || {};
-  if (el.adminLabel) {
-    el.adminLabel.textContent = adm.is_admin ? 'ADMIN' : 'USER';
-    el.adminBox.classList.toggle('user', !adm.is_admin);
-  }
-  if (el.timelineRange) {
-    const d = new Date();
-    el.timelineRange.textContent = `${state.startedAt || ''} → ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  }
   el.sumLine.textContent =
     `CPU %${Number(s.cpu_pct ?? 0).toFixed(1)} · RAM %${Number(s.ram_pct ?? 0).toFixed(1)} · ` +
     `${data.proc_count ?? '?'} süreç · ${s.listen ?? '?'} dinleyici · ${s.public_remotes ?? 0} dış bağlantı`;
 
+  const adm = data.admin || {};
+  el.adminLabel.textContent = adm.is_admin ? 'ADMIN' : 'USER';
+  el.adminBox.classList.toggle('user', !adm.is_admin);
+
   const etw = data.etw || {};
   const k1 = data.k1 || {};
-  setSensor(el.sEtw, etw.available);
-  setSensor(el.sK1, k1.available);
+  setChip(el.sEtw, etw.available);
+  setChip(el.sK1, k1.available);
   el.fK1.textContent = 'K1: ' + (k1.available ? 'aktif' : (k1.reason || 'kapalı')).slice(0, 70);
+
+  const d = new Date();
+  el.timelineRange.textContent = `${state.startedAt} → ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   el.fRules.textContent = data.rules_count ?? '–';
-  el.procTag.textContent = (data.proc_count ?? '–') + ' süreç';
+
   renderProcs(data.processes || data.top || []);
   renderSuspended(data.suspended || []);
+
   for (const ev of data.events || []) {
     const key = `${ev.t}|${ev.title}`;
-    if (state.seenEvents.has(key)) continue;
-    state.seenEvents.add(key);
-    if (state.seenEvents.size > 400) state.seenEvents.clear();
-    const k = String(ev.kind || '');
-    const kind = k.startsWith('k1_') ? 'k1' : k.startsWith('rule_') ? 'rule' : 'proc';
-    logEventLine(ev.severity || 'info', ev.title || '', kind);
+    if (state.seen.has(key)) continue;
+    state.seen.add(key);
+    if (state.seen.size > 500) state.seen.clear();
+    addEvent(ev.severity || 'info', ev.title || '', eventKind(ev.kind));
   }
 }
 
 function renderProcs(list) {
+  el.procTag.textContent = `${list.length} satır`;
   el.procBody.innerHTML = '';
-  for (const p of list.slice(0, 30)) {
+  for (const p of list.slice(0, 40)) {
     const tr = document.createElement('tr');
     const cpu = typeof p.cpu === 'number' ? p.cpu.toFixed(1) : (p.cpu ?? '–');
     tr.innerHTML = `<td>${p.pid}</td><td class="n"></td><td class="num">${cpu}</td><td class="num">${p.mem_mb ?? '–'} MB</td>`;
@@ -257,8 +268,8 @@ function renderSuspended(list) {
 // ------------------------------------------------------------------ /api/log + /api/health
 async function pollLog() {
   try {
-    const r = await jget('/api/log?limit=60');
-    const lines = (r.lines || []).slice(-16);
+    const r = await api('/api/log?limit=60');
+    const lines = (r.lines || []).slice(-20);
     el.logBody.innerHTML = '';
     for (const line of lines) {
       const div = document.createElement('div');
@@ -269,54 +280,51 @@ async function pollLog() {
     if (!lines.length) el.logBody.innerHTML = '<div class="logline">günlük boş</div>';
   } catch (e) { /* geçici hata */ }
   try {
-    const h = await jget('/api/health');
+    const h = await api('/api/health');
     const la = h.last_action || {};
     el.fLast.textContent = la.action ? `${la.action} · pid ${la.pid ?? '?'}` : 'yok';
   } catch (e) { /* geçici hata */ }
 }
 
-// ------------------------------------------------------------------ aksiyon
+// ------------------------------------------------------------------ süreç aksiyonu
 async function runAction(pid, kind) {
   try {
-    const r = await jpost('/api/action', { pid: Number(pid), action: kind });
-    if (r.ok) showActStatus(`ok: ${kind} ${pid} ${r.name || ''}`, true);
-    else showActStatus('hata: ' + (r.error || '?'), false);
+    const r = await api('/api/action', { pid: Number(pid), action: kind }, 30000);
+    showStatus(r.ok ? `ok: ${kind} ${pid} ${r.name || ''}` : 'hata: ' + (r.error || '?'), !!r.ok);
     pollState();
-  } catch (e) { showActStatus('erişim yok: ' + e.message, false); }
+  } catch (e) { showStatus('erişim yok: ' + e.message, false); }
 }
 
-function showActStatus(msg, ok) {
+function showStatus(msg, ok) {
   el.actStatus.hidden = false;
   el.actStatus.textContent = msg;
-  el.actStatus.className = 'act-status ' + (ok ? 'ok' : 'err');
+  el.actStatus.className = 'notice ' + (ok ? 'ok' : 'err');
 }
 
 el.actForm.addEventListener('submit', (e) => {
   e.preventDefault();
   const pid = parseInt(el.actPid.value || '0', 10);
-  if (!pid) { showActStatus('PID gerekli', false); return; }
-  if (el.actKind.value === 'terminate' || el.actKind.value === 'kill') {
-    // Dizi arayüzü gibi terminal içinde YES/NO onayı
-    pendingAction = { pid, kind: el.actKind.value };
-    el.confirmText.textContent = `${el.actKind.value} pid ${pid}?`;
+  if (!pid) { showStatus('PID gerekli', false); return; }
+  const kind = el.actKind.value;
+  if (kind === 'terminate' || kind === 'kill') {
+    state.pending = { pid, kind };
+    el.confirmText.textContent = `${kind} pid ${pid}?`;
     el.confirmRow.hidden = false;
     return;
   }
-  runAction(pid, el.actKind.value);
+  runAction(pid, kind);
 });
-
-let pendingAction = null;
 el.confirmYes.addEventListener('click', () => {
   el.confirmRow.hidden = true;
-  if (pendingAction) runAction(pendingAction.pid, pendingAction.kind);
-  pendingAction = null;
+  if (state.pending) runAction(state.pending.pid, state.pending.kind);
+  state.pending = null;
 });
 el.confirmNo.addEventListener('click', () => {
   el.confirmRow.hidden = true;
-  pendingAction = null;
+  state.pending = null;
 });
 
-// ------------------------------------------------------------------ ses / komut / sohbet
+// ------------------------------------------------------------------ komut / sohbet
 function addChat(who, text, cls = '') {
   const line = document.createElement('div');
   line.className = 'line';
@@ -368,14 +376,14 @@ el.sayForm.addEventListener('submit', async (e) => {
   el.sayInput.value = '';
   addChat('SEN', text);
   try {
-    // Önce komut olarak dene (eller gerçekten uygular); eşleşmezse sohbete düş.
-    const c = await jpost('/api/command', { text }, 60000);
+    // Önce komut olarak dene (eller gerçekten uygular); eşleşmezse sohbet.
+    const c = await api('/api/command', { text }, 60000);
     if (c.ok && c.matched) {
       const h = c.hands || {};
       const ok = h.ok !== false && !c.hands_error;
       const detail = c.hands_error || h.detail || (ok ? 'uygulandı' : 'başarısız');
       addChat('MACHINE', `${c.command}${c.arg ? ' · ' + c.arg : ''} → ${detail}`, ok ? 'tts' : 'err');
-      if (c.hands_error) addChat('ELLER', 'hands çalışmıyor: TheMachine-Hands-Baslat.cmd ile başlat', 'err');
+      if (c.hands_error) addChat('ELLER', 'hands çalışmıyor: TheMachine-Hands-Baslat.cmd', 'err');
       return;
     }
     await chatStream(text);
@@ -383,4 +391,4 @@ el.sayForm.addEventListener('submit', async (e) => {
 });
 
 // ------------------------------------------------------------------ başlat
-el.startBtn.addEventListener('click', startConsole);
+el.startBtn.addEventListener('click', start);

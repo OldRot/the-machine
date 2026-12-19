@@ -66,14 +66,18 @@ Bilinen durumlar (2026-12-19):
 
 ## Yükleme (test)
 
+Önkoşullar (senin adımların): test-signing açık (`bcdedit /set testsigning on`, yönetici),
+Secure Boot/HVCI engelliyorsa kapatma kararı, yeniden başlatma. Sonra yönetici olarak:
+
 ```powershell
-# yönetici + test-signing açık + yeniden başlatılmış olmalı
-pnputil /add-driver machine_k1.inf /install
-# veya
-devcon install machine_k1.inf root\machine_k1
+powershell -ExecutionPolicy Bypass -File k1\install.ps1
+# kaldirma:
+powershell -ExecutionPolicy Bypass -File k1\install.ps1 -Uninstall
 ```
 
-Kaldırma: `pnputil /delete-driver oemXX.inf /uninstall` (oem numarasını `pnputil /enum-drivers` verir).
+Script `devcon install ... root\machine_k1` ile aygıtı oluşturur, `k1_client` ile açılışı doğrular;
+güvenlik ayarlarını değiştirmez, yalnız kontrol eder. Kaldırma sonrası paket depoda kalabilir:
+`pnputil /enum-drivers` → `pnputil /delete-driver oemXX.inf /uninstall`.
 
 ## Açık işler
 

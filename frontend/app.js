@@ -570,11 +570,21 @@ async function pollFace() {
   } catch (e) { /* node feed kesilirse son kare kalir */ }
 }
 
+let _stateCache = { t: 0, p: null };
+async function fetchState() {
+  // /api/state tek uc nokta: pollNode ve kontrol paneli ayni onbellegi paylasir (2 sn).
+  const now = Date.now();
+  if (_stateCache.p && now - _stateCache.t < 2000) return _stateCache.p;
+  const r = await fetch('http://127.0.0.1:8798/api/state', { cache: 'no-store', signal: AbortSignal.timeout(4000) });
+  if (!r.ok) throw new Error('http ' + r.status);
+  _stateCache = { t: now, p: await r.json() };
+  return _stateCache.p;
+}
+
 async function pollNode() {
   let data = null;
   try {
-    const res = await fetch('http://127.0.0.1:8798/api/state', { cache: 'no-store' });
-    if (res.ok) data = await res.json();
+    data = await fetchState();
   } catch (e) { data = null; }
   if (!data || !data.ready) {
     if (state.live && !state.nodeMissLogged) {
@@ -660,7 +670,7 @@ el.godToggle.addEventListener('click', () => {
 el.soundBtn.addEventListener('click', () => {
   state.sound = !state.sound;
   el.soundBtn.setAttribute('aria-pressed', String(state.sound));
-  el.soundBtn.setAttribute('aria-label', state.sound ? 'Sesi aç veya kapat' : 'Sesi aç veya kapat');
+  el.soundBtn.setAttribute('aria-label', state.sound ? 'Sesi kapat' : 'Sesi aç');
   if (state.sound) beep(990, 0.06, 0.04);
 });
 el.cameraSelect.addEventListener('change', async () => {
@@ -832,7 +842,7 @@ window.__machine = { state, midnightReset, openCase };
 
   async function refresh(){
     try{
-      const s = await jget('/api/state');
+      const s = await fetchState();
       const admin = s.admin || {};
       const etw = s.etw || {};
       const an = (s.anomalies||[]).length;

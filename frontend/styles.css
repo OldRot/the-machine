@@ -42,6 +42,7 @@ body::before{
 }
 button,input,select{font:inherit;color:inherit}
 button{cursor:pointer}
+:where(button, select, input):focus-visible{outline:1px solid rgba(232,232,226,.7);outline-offset:2px}
 ::selection{background:rgba(232,232,226,.28);color:#fff}
 
 /* film grain applied by JS */

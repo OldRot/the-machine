@@ -32,6 +32,7 @@ REPO = TTS_DIR / "caramel-2-torch"
 WEIGHTS = TTS_DIR / "weights"
 OUT_DIR = TTS_DIR / "out"
 MARKER = "###TTS "
+READY_MARKER = "###TTS-READY "
 DEFAULT_VOICE = "caramel-2-female"
 
 TONES = ("normal", "thinking", "happy", "excited", "serious", "shout")
@@ -182,7 +183,7 @@ def worker_main():
     dtype = "bf16" if device == "cuda" else "fp32"
     engine = CaramelEngine(weights_dir=WEIGHTS, device=device, dtype_name=dtype)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    print(MARKER + json.dumps({"ok": True, "ready": True, "device": device, "dtype": dtype}), flush=True)
+    print(READY_MARKER + json.dumps({"ok": True, "ready": True, "device": device, "dtype": dtype}), flush=True)
 
     for line in sys.stdin:
         line = line.strip()

@@ -10,6 +10,7 @@ import machine_tts as tts
 
 FAKE_OK = '''
 import sys, json
+print("###TTS-READY " + json.dumps({"ok": True, "ready": True}), flush=True)
 print("gurultu: model yukleniyor", flush=True)
 for line in sys.stdin:
     req = json.loads(line)

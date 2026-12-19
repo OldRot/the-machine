@@ -72,9 +72,15 @@ def chunk_text(text: str, limit: int = 220) -> list[str]:
 
 
 class TTSWorker:
-    """Kalici worker sureci: model bir kez yuklenir, satirlar JSON protokoluyle islenir."""
+    """Kalici worker sureci: model bir kez yuklenir, satirlar JSON protokoluyle islenir.
 
-    def __init__(self):
+    Test icin `python`/`script` enjekte edilebilir (varsayilan: .tts venv + bu modul).
+    """
+
+    def __init__(self, python=None, script=None, cwd=None):
+        self._py = str(python or VENV_PY)
+        self._script = str(script or Path(__file__).resolve())
+        self._cwd = str(cwd or REPO)
         self._proc = None
         self._lock = threading.Lock()
 
@@ -82,14 +88,14 @@ class TTSWorker:
         if self._proc and self._proc.poll() is None:
             return
         self._proc = subprocess.Popen(
-            [str(VENV_PY), str(Path(__file__).resolve()), "--worker"],
+            [self._py, self._script, "--worker"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             text=True,
             encoding="utf-8",
             errors="replace",
-            cwd=str(REPO),
+            cwd=self._cwd,
         )
 
     def synth(self, text: str, tone: str = "normal", timeout: float = 180.0) -> dict:
@@ -97,15 +103,24 @@ class TTSWorker:
             self._start()
             assert self._proc and self._proc.stdin and self._proc.stdout
             req = json.dumps({"text": text, "tone": tone}, ensure_ascii=False)
-            self._proc.stdin.write(req + "\n")
-            self._proc.stdin.flush()
-            deadline = time.time() + timeout
-            while time.time() < deadline:
-                line = self._proc.stdout.readline()
-                if not line:
-                    break
-                if line.startswith(MARKER):
-                    return json.loads(line[len(MARKER):])
+            try:
+                self._proc.stdin.write(req + "\n")
+                self._proc.stdin.flush()
+            except OSError as e:
+                self.close()
+                raise RuntimeError(f"tts worker yazilamadi: {e}")
+            # readline bloklayabilir: zaman asiminda sureci oldurerek okuyu serbest birak.
+            timer = threading.Timer(timeout, self._proc.kill)
+            timer.start()
+            try:
+                while True:
+                    line = self._proc.stdout.readline()
+                    if not line:
+                        break
+                    if line.startswith(MARKER):
+                        return json.loads(line[len(MARKER):])
+            finally:
+                timer.cancel()
             self.close()
             raise RuntimeError("tts worker yanit vermedi")
 
@@ -113,8 +128,15 @@ class TTSWorker:
         if self._proc:
             try:
                 self._proc.kill()
+                self._proc.wait(timeout=5)
             except Exception:
                 pass
+            for f in (self._proc.stdin, self._proc.stdout):
+                try:
+                    if f:
+                        f.close()
+                except Exception:
+                    pass
             self._proc = None
 
 

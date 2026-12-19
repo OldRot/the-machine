@@ -6,19 +6,15 @@ const API = 'http://127.0.0.1:8798';
 const $ = (id) => document.getElementById(id);
 
 const el = {};
-['boot','bootVersion','bootSteps','bootError','bootErrorMsg','startBtn',
- 'app','brandHost','mCpu','mRam','mUp','sVoice','sEtw','sK1',
- 'clockTime','clockDate','evTag','eventList','voiceTag','chat','sayForm','sayInput','sayBtn',
- 'actForm','actPid','actKind','actStatus','suspRow',
- 'procTag','procBody','logBody','fRules','fLast','fK1']
+['boot','bootVersion','bootSteps','bootError','bootErrorMsg','startBtn','app','brandHost',
+ 'clockTime','clockDate','hVersion','mUp','mCpu','mRam','sVoice','sEtw','sK1',
+ 'sideHost','sideReady','sideVersion','sideUp','sideVoice','sideEtw','sideK1','sideProc','sideConn',
+ 'docStatus','sumLine','voiceTag','sayForm','sayInput','sayBtn','chat',
+ 'evTag','eventList','actForm','actPid','actKind','actStatus','suspRow','procTag','procBody',
+ 'logBody','fRules','fLast','fK1']
   .forEach((id) => { el[id] = $(id); });
 
-const state = {
-  live: false,
-  seenEvents: new Set(),
-  lastState: null,
-  tts: false,
-};
+const state = { live: false, seenEvents: new Set(), tts: false };
 
 const pad = (n, l = 2) => String(Math.trunc(Math.abs(n))).padStart(l, '0');
 const esc = (s) => String(s ?? '').replace(/[<>&]/g, '');
@@ -69,6 +65,8 @@ async function bootChecks() {
   try {
     const h = await jget('/health');
     el.bootVersion.textContent = 'v' + (h.version || '?');
+    el.hVersion.textContent = 'v' + (h.version || '?');
+    el.sideVersion.textContent = 'v' + (h.version || '?');
     rNode.ok();
   } catch (e) {
     rNode.err('node çalışmıyor (' + e.message + ') - serve.cmd ile başlat');
@@ -92,22 +90,19 @@ async function bootChecks() {
 
 async function startConsole() {
   if (!(await bootChecks())) return;
-  enterConsole();
-}
-
-function enterConsole() {
   state.live = true;
   el.boot.classList.add('is-gone');
   el.app.setAttribute('aria-hidden', 'false');
   setSensor(el.sVoice, state.tts);
-  logEventLine('info', 'KONSOL AÇILDI');
+  el.sideVoice.textContent = state.tts ? 'hazır' : 'yok';
+  addChat('MACHINE', 'konsol açıldı', 'sys');
   pollState();
   pollLog();
   setInterval(pollState, 2000);
   setInterval(pollLog, 5000);
 }
 
-// ------------------------------------------------------------------ sensör rozetleri
+// ------------------------------------------------------------------ rozetler
 function setSensor(elm, on, warn = false) {
   if (!elm) return;
   elm.classList.toggle('on', !!on && !warn);
@@ -131,16 +126,31 @@ async function pollState() {
   let data;
   try { data = await jget('/api/state'); }
   catch (e) { return; }
-  state.lastState = data;
   const s = data.summary || {};
+  const up = data.uptime_s || 0;
+  const uptxt = `${pad(up / 3600)}:${pad((up / 60) % 60)}`;
   el.mCpu.textContent = s.cpu_pct != null ? '%' + Number(s.cpu_pct).toFixed(1) : '–';
   el.mRam.textContent = s.ram_pct != null ? '%' + Number(s.ram_pct).toFixed(1) : '–';
-  const up = data.uptime_s || 0;
-  el.mUp.textContent = `${pad(up / 3600)}:${pad((up / 60) % 60)}`;
+  el.mUp.textContent = uptxt;
+  el.sideUp.textContent = uptxt;
+  el.sideHost.textContent = s.host || '–';
+  el.sideReady.textContent = data.ready ? 'hazır' : 'bekliyor';
+  el.sideProc.textContent = data.proc_count ?? '–';
+  el.sideConn.textContent = s.conn_count ?? '–';
   el.brandHost.textContent = (data.version ? 'v' + data.version : '') + (s.host ? ' · ' + s.host : '');
-  setSensor(el.sEtw, (data.etw || {}).available);
-  setSensor(el.sK1, (data.k1 || {}).available);
-  el.fK1.textContent = 'K1: ' + ((data.k1 || {}).available ? 'aktif' : ((data.k1 || {}).reason || 'kapalı')).slice(0, 80);
+  if (data.version) { el.sideVersion.textContent = 'v' + data.version; el.hVersion.textContent = 'v' + data.version; }
+  el.docStatus.textContent = data.ready ? 'ACTIVE' : 'BOOTING';
+  el.sumLine.textContent =
+    `CPU %${Number(s.cpu_pct ?? 0).toFixed(1)} · RAM %${Number(s.ram_pct ?? 0).toFixed(1)} · ` +
+    `${data.proc_count ?? '?'} süreç · ${s.listen ?? '?'} dinleyici · ${s.public_remotes ?? 0} dış bağlantı`;
+
+  const etw = data.etw || {};
+  const k1 = data.k1 || {};
+  setSensor(el.sEtw, etw.available);
+  setSensor(el.sK1, k1.available);
+  el.sideEtw.textContent = etw.available ? 'aktif' : 'kapalı';
+  el.sideK1.textContent = k1.available ? `aktif (${k1.count ?? 0})` : 'kapalı';
+  el.fK1.textContent = 'K1: ' + (k1.available ? 'aktif' : (k1.reason || 'kapalı')).slice(0, 70);
   el.fRules.textContent = data.rules_count ?? '–';
   el.procTag.textContent = (data.proc_count ?? '–') + ' süreç';
   renderProcs(data.processes || data.top || []);
@@ -156,7 +166,7 @@ async function pollState() {
 
 function renderProcs(list) {
   el.procBody.innerHTML = '';
-  for (const p of list.slice(0, 20)) {
+  for (const p of list.slice(0, 30)) {
     const tr = document.createElement('tr');
     const cpu = typeof p.cpu === 'number' ? p.cpu.toFixed(1) : (p.cpu ?? '–');
     tr.innerHTML = `<td>${p.pid}</td><td class="n"></td><td class="num">${cpu}</td><td class="num">${p.mem_mb ?? '–'} MB</td>`;
@@ -187,7 +197,7 @@ function renderSuspended(list) {
 async function pollLog() {
   try {
     const r = await jget('/api/log?limit=60');
-    const lines = (r.lines || []).slice(-12);
+    const lines = (r.lines || []).slice(-16);
     el.logBody.innerHTML = '';
     for (const line of lines) {
       const div = document.createElement('div');
@@ -228,7 +238,7 @@ el.actForm.addEventListener('submit', (e) => {
   runAction(pid, el.actKind.value);
 });
 
-// ------------------------------------------------------------------ ses
+// ------------------------------------------------------------------ ses / komut / sohbet
 function addChat(who, text, cls = '') {
   const line = document.createElement('div');
   line.className = 'line';
@@ -280,7 +290,7 @@ el.sayForm.addEventListener('submit', async (e) => {
   el.sayInput.value = '';
   addChat('SEN', text);
   try {
-    // Once komut olarak dene (eller gercekten uygular); eslesmezse sohbete dus.
+    // Önce komut olarak dene (eller gerçekten uygular); eşleşmezse sohbete düş.
     const c = await jpost('/api/command', { text }, 60000);
     if (c.ok && c.matched) {
       const h = c.hands || {};

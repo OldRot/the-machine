@@ -1266,8 +1266,14 @@ def _k1_worker():
                             K1_STATE["recent"] = ([ev] + K1_STATE["recent"])[:120]
                             K1_STATE["count"] += 1
                             K1_STATE["last_t"] = ev["t"]
-                            if ev["kind"] in ("k1_process_create", "k1_process_exit", "k1_image_load"):
+                            if ev["kind"] in ("k1_process_create", "k1_process_exit"):
                                 K1_PENDING.append(ev)
+                            elif ev["kind"] == "k1_image_load":
+                                # Her DLL yuklemesi ana akisi doldurmasin:
+                                # yalniz kullanici/temp yollarindaki goruntuler.
+                                img = str((ev.get("meta") or {}).get("image") or "").lower()
+                                if "\\temp\\" in img or "\\appdata\\" in img or "\\users\\" in img:
+                                    K1_PENDING.append(ev)
                         if len(K1_PENDING) > 500:
                             del K1_PENDING[:len(K1_PENDING)-500]
                 if time.time() - last_stats > 2.0:

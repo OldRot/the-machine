@@ -1,11 +1,11 @@
 <!doctype html>
-<html lang="tr">
+<html lang="tr" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <title>THE MACHINE</title>
-  <meta name="description" content="Yerel operatör konsolu.">
+  <meta name="description" content="Yerel gözlem düğümü - operatör konsolu.">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%23050607'/%3E%3Crect x='4.5' y='4.5' width='7' height='7' fill='none' stroke='%23e8e8e2'/%3E%3Crect x='6.5' y='6.5' width='3' height='3' fill='%23e8e8e2'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="fonts.css">
   <link rel="stylesheet" href="styles.css">
@@ -16,99 +16,178 @@
   <div class="boot" id="boot">
     <div class="boot-card">
       <h1>THE MACHINE</h1>
-      <p class="sub">Operatör konsolu · <span id="bootVersion">v0.3.1</span></p>
+      <p class="sub">Operatör konsolu · <span id="bootVersion">v0.4.0</span></p>
       <div class="boot-steps" id="bootSteps"></div>
-      <div class="boot-error" id="bootError" hidden>
-        <p id="bootErrorMsg"></p>
-      </div>
+      <div class="boot-error" id="bootError" hidden><p id="bootErrorMsg"></p></div>
       <div class="boot-cta">
-        <button class="btn primary" id="startBtn" type="button">GÖZETİMİ BAŞLAT</button>
+        <button class="btn primary" id="startBtn" type="button">KONSOLU BAŞLAT</button>
       </div>
     </div>
   </div>
 
-  <!-- ============ KONSOL ============ -->
+  <!-- ============ UYGULAMA ============ -->
   <div class="app" id="app" aria-hidden="true">
 
-    <header>
-      <div class="brand"><b>THE MACHINE</b><small id="brandHost">–</small></div>
-      <div class="metrics">
-        <span>CPU <b id="mCpu">–</b></span>
-        <span>RAM <b id="mRam">–</b></span>
-        <span>UP <b id="mUp">–</b></span>
+    <!-- 1. üst yardımcı çubuk -->
+    <div class="utility">
+      <div class="utility-in">
+        <span class="mono"><span class="status-dot"></span> THE MACHINE ARCHIVE <span class="sep">/</span> <span id="brandHost">–</span></span>
+        <span class="mono util-right">
+          <span id="clockTime">--:--:--</span> <span id="clockDate">–</span>
+        </span>
       </div>
-      <div class="sensors">
-        <span class="sensor" id="sVoice"><span class="dot"></span>SES</span>
-        <span class="sensor" id="sEtw"><span class="dot"></span>ETW</span>
-        <span class="sensor" id="sK1"><span class="dot"></span>K1</span>
+    </div>
+
+    <!-- 2. başlık bandı -->
+    <header class="scp-header">
+      <div class="header-in">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 32 32" width="52" height="52"><rect x="2" y="2" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2"/><rect x="10" y="10" width="12" height="12" fill="currentColor"/></svg>
+          </span>
+          <div>
+            <h1 class="scp-title">THE MACHINE</h1>
+            <p class="scp-subtitle">YEREL GÖZLEM DÜĞÜMÜ / LOCAL OBSERVATION NODE</p>
+          </div>
+        </div>
+        <div class="header-meta mono">
+          <span>SÜRÜM <b id="hVersion">–</b></span>
+          <span>ÇALIŞMA <b id="mUp">–</b></span>
+        </div>
       </div>
-      <div class="spacer"></div>
-      <div class="clock"><b id="clockTime">--:--:--</b><span id="clockDate">–</span></div>
+      <!-- 3. gezinme çubuğu -->
+      <nav class="scp-navbar">
+        <div class="navbar-in">
+          <div class="nav-links">
+            <a class="scp-nav-btn" href="#komutBolum">KOMUT</a>
+            <a class="scp-nav-btn" href="#olayBolum">OLAY AKIŞI</a>
+            <a class="scp-nav-btn" href="#surecBolum">SÜREÇLER</a>
+            <a class="scp-nav-btn" href="#gunlukBolum">GÜNLÜK</a>
+          </div>
+          <div class="nav-sensors mono">
+            <span class="chip" id="sVoice"><i class="dot"></i>SES</span>
+            <span class="chip" id="sEtw"><i class="dot"></i>ETW</span>
+            <span class="chip" id="sK1"><i class="dot"></i>K1</span>
+          </div>
+        </div>
+      </nav>
     </header>
 
-    <main>
-      <!-- ================= ORTA ================= -->
-      <div class="col">
+    <!-- 4. ana gövde -->
+    <div class="wrap">
+      <div class="layout">
 
-        <section class="panel grow">
-          <div class="panel-head"><b>Olay akışı</b><span class="tag" id="evTag">son 60</span></div>
-          <div class="panel-body" id="eventList"></div>
-        </section>
-
-        <section class="panel">
-          <div class="panel-head"><b>Ses</b><span class="tag" id="voiceTag">–</span></div>
-          <div class="chat" id="chat"></div>
-          <form class="vin" id="sayForm">
-            <input id="sayInput" placeholder="yaz…" autocomplete="off" aria-label="Seslendirilecek metin">
-            <button class="btn" type="submit" id="sayBtn">Söyle</button>
-          </form>
-        </section>
-      </div>
-
-      <!-- ================= SAĞ ================= -->
-      <div class="col right">
-        <section class="panel">
-          <div class="panel-head"><b>Kontrol</b><span class="tag">8798</span></div>
-          <form class="ctlrow" id="actForm">
-            <input type="number" id="actPid" min="1" placeholder="PID" aria-label="PID">
-            <select id="actKind" aria-label="Aksiyon">
-              <option value="terminate">terminate</option>
-              <option value="suspend">suspend</option>
-              <option value="resume">resume</option>
-              <option value="kill">kill</option>
-              <option value="priority_low">priority_low</option>
-              <option value="priority_normal">priority_normal</option>
-              <option value="priority_high">priority_high</option>
-            </select>
-            <button class="btn red" type="submit">Uygula</button>
-          </form>
-          <div class="act-status" id="actStatus" hidden></div>
-          <div class="susp" id="suspRow">askıda süreç yok</div>
-        </section>
-
-        <section class="panel grow">
-          <div class="panel-head"><b>Süreçler</b><span class="tag" id="procTag">–</span></div>
-          <div class="panel-body table-wrap">
-            <table class="procs">
-              <colgroup><col style="width:52px"><col><col style="width:56px"><col style="width:74px"></colgroup>
-              <thead><tr><th>PID</th><th>AD</th><th style="text-align:right">CPU</th><th style="text-align:right">RAM</th></tr></thead>
-              <tbody id="procBody"></tbody>
-            </table>
+        <!-- SOL SIDEBAR -->
+        <aside class="sidebar">
+          <div class="scp-side-block">
+            <div class="scp-side-heading">Düğüm</div>
+            <div class="kv">
+              <span>HOST</span><b id="sideHost">–</b>
+              <span>DURUM</span><b id="sideReady">–</b>
+              <span>SÜRÜM</span><b id="sideVersion">–</b>
+              <span>UPTIME</span><b id="sideUp">–</b>
+              <span>DB</span><b>machine.db</b>
+            </div>
           </div>
-        </section>
 
-        <section class="panel">
-          <div class="panel-head"><b>Günlük</b><span class="tag">machine.log</span></div>
-          <div class="panel-body" id="logBody"></div>
-        </section>
+          <div class="scp-side-block">
+            <div class="scp-side-heading">Sensörler</div>
+            <div class="kv">
+              <span>SES</span><b id="sideVoice">–</b>
+              <span>ETW</span><b id="sideEtw">–</b>
+              <span>K1</span><b id="sideK1">–</b>
+            </div>
+          </div>
+
+          <div class="scp-side-block">
+            <div class="scp-side-heading">Sistem</div>
+            <div class="kv">
+              <span>CPU</span><b id="mCpu">–</b>
+              <span>RAM</span><b id="mRam">–</b>
+              <span>SÜREÇ</span><b id="sideProc">–</b>
+              <span>BAĞLANTI</span><b id="sideConn">–</b>
+            </div>
+          </div>
+        </aside>
+
+        <!-- ANA İÇERİK -->
+        <main class="content">
+          <div class="scp-paper paper-pad">
+
+            <div class="scp-doc-title">
+              <h2>Operatör Konsolu</h2>
+              <p class="mono doc-sub">ARCHIVE INDEX: TM-MAIN // STATUS: <span id="docStatus">ACTIVE</span></p>
+            </div>
+
+            <div class="scp-notice notice-pad">
+              <span class="mono"><b>ÖZET</b> · <span id="sumLine">veri bekleniyor…</span></span>
+            </div>
+
+            <!-- KOMUT -->
+            <section class="sec" id="komutBolum">
+              <h3 class="sec-title mono">KOMUT <span class="sec-tag" id="voiceTag">–</span></h3>
+              <form class="cmdline" id="sayForm">
+                <input id="sayInput" class="scp-input" placeholder='komut ya da soru: "cmd aç", "sesi kapat", "bugün ne oldu?"' autocomplete="off" aria-label="Komut">
+                <button class="btn" type="submit" id="sayBtn">ÇALIŞTIR</button>
+              </form>
+              <div class="chat" id="chat"></div>
+            </section>
+
+            <!-- OLAY AKIŞI -->
+            <section class="sec" id="olayBolum">
+              <h3 class="sec-title mono">OLAY AKIŞI <span class="sec-tag" id="evTag">son 60</span></h3>
+              <div class="event-list" id="eventList"></div>
+            </section>
+
+            <!-- SÜREÇLER -->
+            <section class="sec" id="surecBolum">
+              <h3 class="sec-title mono">SÜREÇLER <span class="sec-tag" id="procTag">–</span></h3>
+              <form class="cmdline small" id="actForm">
+                <input class="scp-input pid" id="actPid" type="number" min="1" placeholder="PID" aria-label="PID">
+                <select class="scp-input" id="actKind" aria-label="Aksiyon">
+                  <option value="terminate">terminate</option>
+                  <option value="suspend">suspend</option>
+                  <option value="resume">resume</option>
+                  <option value="kill">kill</option>
+                  <option value="priority_low">priority_low</option>
+                  <option value="priority_normal">priority_normal</option>
+                  <option value="priority_high">priority_high</option>
+                </select>
+                <button class="btn danger" type="submit">UYGULA</button>
+              </form>
+              <div class="act-status" id="actStatus" hidden></div>
+              <div class="susp mono" id="suspRow">askıda süreç yok</div>
+              <div class="table-scroll">
+                <table class="procs">
+                  <colgroup><col style="width:64px"><col><col style="width:64px"><col style="width:84px"></colgroup>
+                  <thead><tr><th class="mono">PID</th><th class="mono">AD</th><th class="mono num">CPU</th><th class="mono num">RAM</th></tr></thead>
+                  <tbody id="procBody"></tbody>
+                </table>
+              </div>
+            </section>
+
+            <!-- GÜNLÜK -->
+            <section class="sec" id="gunlukBolum">
+              <h3 class="sec-title mono">GÜNLÜK <span class="sec-tag">machine.log</span></h3>
+              <div class="log" id="logBody"></div>
+            </section>
+
+          </div>
+        </main>
       </div>
-    </main>
+    </div>
 
-    <footer>
-      <span>DB <b>machine.db</b></span><span class="sep">/</span>
-      <span>kural <b id="fRules">–</b></span><span class="sep">/</span>
-      <span>son aksiyon <b id="fLast">–</b></span><span class="sep">/</span>
-      <span id="fK1">K1: –</span>
+    <!-- FOOTER -->
+    <footer class="footer">
+      <div class="footer-in mono">
+        <span><b>THE MACHINE</b> · yerel düğüm</span>
+        <span class="sep">/</span>
+        <span>kural <b id="fRules">–</b></span>
+        <span class="sep">/</span>
+        <span>son aksiyon <b id="fLast">–</b></span>
+        <span class="sep">/</span>
+        <span id="fK1">K1: –</span>
+      </div>
     </footer>
   </div>
 

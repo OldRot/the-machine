@@ -5,6 +5,7 @@ dist/
 data/
 models/*.task
 admin_template.json
+chat_config.local.json
 _append.py
 _append2.py
 fix.py

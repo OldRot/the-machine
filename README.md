@@ -59,6 +59,25 @@ pyinstaller --noconfirm --clean --onedir --windowed --name TheMachine ^
 
 After build copy `rules.json` into `dist\TheMachine\` if needed. Runtime data is stored under `%LOCALAPPDATA%\TheMachine\data`.
 
+## Sohbet arka ucu (yerel / bulut)
+
+Varsayılan **yerel Ollama**'dır (`llama3.1`). OpenAI uyumlu bir servise
+(Inferway, Malibu, One AI API Key, ...) bağlanmak için proje kökünde
+`chat_config.local.json` oluştur - bu dosya repoya girmez:
+
+```json
+{ "backend": "openai",
+  "base_url": "https://api.inferway.ai/v1",
+  "model": "qwen/qwen4-35b-a3b-uncensored",
+  "api_key": "ANAHTARIN" }
+```
+
+Ortam değişkenleri bu dosyayı ezer: `THEMACHINE_CHAT_BACKEND`, `THEMACHINE_CHAT_BASE`,
+`THEMACHINE_CHAT_MODEL`, `THEMACHINE_CHAT_KEY`.
+
+Not: bulut arka ucu seçilirse yalnızca sohbet metni makineden çıkar; telemetri,
+kurallar ve veritabanı yerelde kalır. Anahtar yoksa hiçbir şey dışarı gitmez.
+
 ## Privacy & security notes
 
 - Localhost only (`127.0.0.1`). No cloud telemetry.

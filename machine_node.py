@@ -669,6 +669,74 @@ CHAT_HISTORY = []  # son turlar; surec yeniden baslarsa sifirlanir
 CHAT_LOCK = threading.Lock()
 CHAT_HISTORY_MAX = 8  # mesaj (4 tur)
 
+def _chat_cfg():
+    """Sohbet arka ucu: yerel Ollama (varsayilan) veya OpenAI uyumlu servis.
+
+    Ayarlar BASE/chat_config.local.json'dan (repoya girmez) okunur; ortam
+    degiskenleri onu ezer. Anahtar yoksa hicbir sey disari gitmez.
+    """
+    cfg = {"backend": "ollama", "base_url": "", "model": CHAT_MODEL, "api_key": ""}
+    p = BASE / "chat_config.local.json"
+    if p.exists():
+        try:
+            cfg.update(json.loads(p.read_text(encoding="utf-8")))
+        except Exception:
+            pass
+    cfg["backend"] = os.environ.get("THEMACHINE_CHAT_BACKEND", cfg["backend"] or "ollama")
+    cfg["base_url"] = os.environ.get("THEMACHINE_CHAT_BASE", cfg["base_url"] or "")
+    cfg["model"] = os.environ.get("THEMACHINE_CHAT_MODEL", cfg["model"] or CHAT_MODEL)
+    cfg["api_key"] = os.environ.get("THEMACHINE_CHAT_KEY", cfg["api_key"] or "")
+    return cfg
+
+def openai_generate(prompt, timeout=120):
+    """OpenAI uyumlu /chat/completions (tek yanit)."""
+    cfg = _chat_cfg()
+    payload = {"model": cfg["model"], "messages": [{"role": "user", "content": prompt}], "stream": False}
+    req = urllib.request.Request(
+        cfg["base_url"].rstrip("/") + "/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Authorization": "Bearer " + cfg["api_key"]})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = json.loads(r.read().decode("utf-8", errors="ignore"))
+    return (((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+
+def openai_generate_stream(prompt, timeout=180):
+    """OpenAI uyumlu SSE akisi: delta.content parcalarini uretir."""
+    cfg = _chat_cfg()
+    payload = {"model": cfg["model"], "messages": [{"role": "user", "content": prompt}], "stream": True}
+    req = urllib.request.Request(
+        cfg["base_url"].rstrip("/") + "/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Authorization": "Bearer " + cfg["api_key"]})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        for raw in r:
+            line = raw.decode("utf-8", errors="ignore").strip()
+            if not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if data == "[DONE]":
+                break
+            try:
+                j = json.loads(data)
+            except Exception:
+                continue
+            delta = ((j.get("choices") or [{}])[0].get("delta") or {})
+            if delta.get("content"):
+                yield delta["content"]
+
+def llm_generate(prompt, timeout=120):
+    """Secili sohbet arka ucuyla tek yanit uretir."""
+    if _chat_cfg()["backend"] == "openai":
+        return openai_generate(prompt, timeout=timeout)
+    return ollama_generate(prompt, model=_chat_cfg()["model"], timeout=timeout)
+
+def llm_generate_stream(prompt, timeout=180):
+    """Secili sohbet arka ucuyla akisli yanit uretir."""
+    if _chat_cfg()["backend"] == "openai":
+        yield from openai_generate_stream(prompt, timeout=timeout)
+    else:
+        yield from ollama_generate_stream(prompt, model=_chat_cfg()["model"], timeout=timeout)
+
 def _command_hints():
     """commands.json'dan somut komut ornekleri (model gercek yonlendirme verebilsin)."""
     try:
@@ -700,17 +768,16 @@ def _chat_record(text, ans):
         CHAT_HISTORY.extend([("user", str(text)), ("assistant", ans)])
         del CHAT_HISTORY[:-CHAT_HISTORY_MAX]
 
-def chat_answer(text, model=None):
-    """Kullanici metnine Turkce sohbet yaniti (yerel Ollama, kisa baglamli)."""
-    ans = ollama_generate(_chat_prompt(text), model=model or CHAT_MODEL, timeout=120)
+def chat_answer(text):
+    """Kullanici metnine Turkce sohbet yaniti (secili arka uc, kisa baglamli)."""
+    ans = llm_generate(_chat_prompt(text), timeout=120)
     _chat_record(text, ans)
     return ans
 
-def translate_en(text, model=None):
+def translate_en(text):
     """Caramel-2 yalnizca Ingilizce konustugu icin TTS metnini Ingilizceye cevirir."""
-    model = model or CHAT_MODEL
     prompt = ("Translate the following Turkish text to English. Output ONLY the translation.\n\n" + str(text))
-    return ollama_generate(prompt, model=model, timeout=120)
+    return llm_generate(prompt, timeout=120)
 
 def _first_sentence(text, max_len=200):
     """TTS icin yalnizca ilk cumle: uzun yaniti bastan sona okutmayiz."""
@@ -1392,7 +1459,7 @@ class NodeHandler(BaseHTTPRequestHandler):
                         self.wfile.flush()
                     parts = []
                     try:
-                        for chunk in ollama_generate_stream(_chat_prompt(text), model=CHAT_MODEL):
+                        for chunk in llm_generate_stream(_chat_prompt(text)):
                             parts.append(chunk)
                             _w({"chunk": chunk})
                     except Exception as e:
@@ -1403,7 +1470,7 @@ class NodeHandler(BaseHTTPRequestHandler):
                     if body.get("speak", True) and answer:
                         spoken, queued, done = _speak_answer(answer)
                     _w({"done": True, "answer": answer, "spoken": spoken,
-                        "speak_queued": queued, "speak_done": done, "model": CHAT_MODEL})
+                        "speak_queued": queued, "speak_done": done, "model": _chat_cfg()["model"]})
                     return
                 answer = chat_answer(text)
                 spoken, speak_queued, speak_done = ("", False, False)
@@ -1413,7 +1480,7 @@ class NodeHandler(BaseHTTPRequestHandler):
                     spoken, speak_queued, speak_done = _speak_answer(answer, wait=bool(body.get("wait")))
                 self._json({"ok": True, "answer": answer, "spoken": spoken,
                             "speak_queued": speak_queued, "speak_done": speak_done,
-                            "model": CHAT_MODEL})
+                            "model": _chat_cfg()["model"]})
             except Exception as e:
                 self._json({"ok": False, "error": str(e)}, 400)
             return

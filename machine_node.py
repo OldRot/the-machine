@@ -43,6 +43,7 @@ import psutil
 
 import k1_client
 import machine_tts
+from voice_core import CommandBook, gate_intent
 
 try:
     from rich import box
@@ -1343,6 +1344,22 @@ def _query_int(path: str, key: str, default: int, lo: int = 1, hi: int = 1000) -
 SUSPENDED = {}
 SUSPEND_LOCK = threading.Lock()
 
+def _hands_apply(intent_dict):
+    """hands API'sine intent gonderir (token voice_config.json'dan)."""
+    cfg = {}
+    try:
+        cfg = json.loads((BASE / "voice_config.json").read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    api = str(cfg.get("hands_api") or "http://127.0.0.1:8799")
+    token = str(cfg.get("hands_token") or "")
+    req = urllib.request.Request(
+        api + "/intent", data=json.dumps({"intent": intent_dict}).encode(),
+        headers={"Content-Type": "application/json", "X-Machine-Token": token},
+        method="POST")
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.loads(r.read().decode("utf-8", errors="ignore"))
+
 def _suspended_list():
     """Suspend edilip geri alinmayan canli surecler; olmus pidler temizlenir."""
     with SUSPEND_LOCK:
@@ -1468,6 +1485,32 @@ class NodeHandler(BaseHTTPRequestHandler):
                 self._json({"ok": True, **set_autostart(enabled)})
             except Exception as e:
                 self._json({"error": str(e)}, 400)
+            return
+        if self.path.startswith("/api/command"):
+            try:
+                ln = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(ln).decode() or "{}")
+                text = str(body.get("text") or "").strip()[:500]
+                if not text:
+                    self._json({"ok": False, "error": "metin bos"}, 400)
+                    return
+                book = CommandBook(BASE / "commands.json")
+                match = book.match(text, min_score=float(body.get("min_score") or 0.72))
+                intent, reason = gate_intent(match, text, 1.0)
+                if intent is None:
+                    self._json({"ok": True, "matched": False, "reason": reason})
+                    return
+                hands_res, hands_err = {}, ""
+                try:
+                    hands_res = _hands_apply(intent.to_dict())
+                except Exception as e:
+                    hands_err = str(e)
+                self._json({"ok": True, "matched": True, "command": intent.command_id,
+                            "action": intent.action.get("type"),
+                            "arg": (intent.action.get("params") or {}).get("arg"),
+                            "hands": hands_res, "hands_error": hands_err})
+            except Exception as e:
+                self._json({"ok": False, "error": str(e)}, 400)
             return
         if self.path.startswith("/api/chat"):
             try:

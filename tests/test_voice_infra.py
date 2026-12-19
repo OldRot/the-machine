@@ -62,6 +62,13 @@ class TestNormalize(unittest.TestCase):
         self.assertEqual(normalize_tr(None), "")
         self.assertEqual(normalize_tr("!!!"), "")
 
+    def test_normalize_arg(self):
+        from voice_core import normalize_arg
+        self.assertEqual(normalize_arg("cmd penceresi"), "cmd")
+        self.assertEqual(normalize_arg("not defteri uygulamasini"), "not defteri")
+        self.assertEqual(normalize_arg("chrome"), "chrome")
+        self.assertEqual(normalize_arg(None), "")
+
 
 class TestCommandBook(unittest.TestCase):
     def setUp(self):

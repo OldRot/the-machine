@@ -1,6 +1,6 @@
 {
   "backend_stt": "auto",
-  "backend_hands": "dry-run",
+  "backend_hands": "uia",
   "whisper_model": "small",
   "whisper_device": "cpu",
   "whisper_compute": "int8",

@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from voice_core import AuditWriter, SelfNoiseRegistry, load_config, normalize_tr  # noqa: E402
+from voice_core import AuditWriter, SelfNoiseRegistry, load_config, normalize_arg, normalize_tr  # noqa: E402
 
 CONFIG = load_config()
 AUDIT = AuditWriter()
@@ -120,19 +120,29 @@ class UIABackend:
         r = self._focus(needle)
         if r["ok"]:
             return {**r, "detail": f"zaten acik: {r['detail']}"}
+        # Turkce ad -> calistirilabilir hedef; bilinmeyenler icin ShellExecute
+        # (App Paths) dener: "chrome" gibi adlar boyle cozulur.
+        aliases = {"not defteri": "notepad", "hesap makinesi": "calc",
+                   "komut istemi": "cmd", "terminal": "cmd", "tarayici": "chrome"}
+        target = aliases.get(needle.lower(), needle)
+        pid = None
         try:
-            proc = subprocess.Popen([needle], shell=True)
-        except Exception as e:
-            return {"ok": False, "detail": str(e), "verified": False, "pid": None}
-        REGISTRY.register(proc.pid)
-        time.sleep(1.2)
-        r2 = self._focus(needle)
+            os.startfile(target)
+        except OSError:
+            try:
+                proc = subprocess.Popen([target], shell=True)
+                pid = proc.pid
+                REGISTRY.register(pid)
+            except Exception as e:
+                return {"ok": False, "detail": str(e), "verified": False, "pid": None}
+        time.sleep(1.5)
+        r2 = self._focus(target)
         if r2["ok"]:
-            return {**r2, "detail": f"baslatildi pid={proc.pid}: {r2['detail']}"}
-        rc = proc.poll()
+            return {**r2, "pid": r2["pid"] or pid, "detail": f"baslatildi: {r2['detail']}"}
+        rc = None
         why = f"surec erken kapandi (cikis={rc})" if rc not in (None, 0) else "pencere bulunamadi"
-        return {"ok": False, "detail": f"baslatildi pid={proc.pid} ama {why}: {needle}",
-                "verified": False, "pid": proc.pid}
+        return {"ok": False, "detail": f"baslatildi ama {why}: {needle}",
+                "verified": False, "pid": pid}
 
     def _close(self, needle):
         """Pencereyi bul -> odakla -> WM_CLOSE -> kayboldugunu dogrula."""
@@ -243,7 +253,10 @@ def execute_intent(intent: dict, confirmed_phrase: str = ""):
     intent = intent if isinstance(intent, dict) else {}
     action = intent.get("action") or {}
     atype = action.get("type") or ""
-    params = action.get("params") or {}
+    params = dict(action.get("params") or {})
+    # "cmd penceresi" -> "cmd": pencere/uygulama ekleri arg'i kirletmesin.
+    if params.get("arg"):
+        params["arg"] = normalize_arg(params["arg"])
     entry = {"kind": "intent", "command_id": intent.get("command_id"),
              "transcript": intent.get("transcript"),
              "action": atype, "params": params}

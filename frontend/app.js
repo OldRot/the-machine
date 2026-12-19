@@ -280,6 +280,16 @@ el.sayForm.addEventListener('submit', async (e) => {
   el.sayInput.value = '';
   addChat('SEN', text);
   try {
+    // Once komut olarak dene (eller gercekten uygular); eslesmezse sohbete dus.
+    const c = await jpost('/api/command', { text }, 60000);
+    if (c.ok && c.matched) {
+      const h = c.hands || {};
+      const ok = h.ok !== false && !c.hands_error;
+      const detail = c.hands_error || h.detail || (ok ? 'uygulandı' : 'başarısız');
+      addChat('MACHINE', `${c.command}${c.arg ? ' · ' + c.arg : ''} → ${detail}`, ok ? 'tts' : 'err');
+      if (c.hands_error) addChat('ELLER', 'hands çalışmıyor: TheMachine-Hands-Baslat.cmd ile başlat', 'err');
+      return;
+    }
     await chatStream(text);
   } catch (err) { addChat('MACHINE', 'node yanıt vermiyor: ' + err.message, 'err'); }
 });

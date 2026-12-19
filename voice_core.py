@@ -41,6 +41,23 @@ def normalize_tr(text: str) -> str:
     return re.sub(r"\s+", " ", t).strip()
 
 
+_ARG_SUFFIXES = (" penceresi", " penceresini", " penceresine", " uygulamasi",
+                 " uygulamasini", " uygulamasina", " programi", " programini")
+
+
+def normalize_arg(arg: str) -> str:
+    """'cmd penceresi' gibi ifadelerden pencere/uygulama ekini atar."""
+    a = str(arg or "").strip()
+    changed = True
+    while changed:
+        changed = False
+        for suf in _ARG_SUFFIXES:
+            if a.endswith(suf):
+                a = a[: -len(suf)].strip()
+                changed = True
+    return a
+
+
 @dataclass
 class Intent:
     phrase: str                 # eslesen komut kalibi (normalize edilmemis)
@@ -157,7 +174,7 @@ def gate_intent(match, transcript: str, stt_confidence: float, min_stt: float = 
     params = dict(cmd["action"].get("params", {}))
     params.update(cmd.get("params", {}))
     if match.get("arg"):
-        params["arg"] = match["arg"]
+        params["arg"] = normalize_arg(match["arg"])
     action = dict(cmd["action"])
     action["params"] = params
     action["destructive"] = bool(cmd.get("destructive", False))

@@ -495,8 +495,45 @@ class TestOriginGuard(ApiBase):
         self.assertNotIn("Access-Control-Allow-Origin", h)
 
 
+class TestCommandEndpoint(ApiBase):
+    """/api/command: yazili komut -> eller; eslesmezse sohbete birakilir."""
+
+    def test_matches_and_dispatches(self):
+        sent = []
+        with mock.patch.object(node, "_hands_apply", lambda intent: sent.append(intent) or {"ok": True, "detail": "dry"}):
+            code, body = self.post("/api/command", {"text": "cmd ac"})
+        self.assertEqual(code, 200)
+        self.assertTrue(body["matched"])
+        self.assertEqual(body["command"], "open-app")
+        self.assertEqual(body["arg"], "cmd")
+        self.assertEqual(body["hands"]["detail"], "dry")
+        self.assertEqual(sent[0]["action"]["type"], "open_app")
+
+    def test_window_suffix_cleaned(self):
+        with mock.patch.object(node, "_hands_apply", lambda intent: {"ok": True}):
+            code, body = self.post("/api/command", {"text": "cmd penceresi ac"})
+        self.assertEqual(body["arg"], "cmd")
+
+    def test_no_match_falls_through(self):
+        code, body = self.post("/api/command", {"text": "bugun hava nasil"})
+        self.assertEqual(code, 200)
+        self.assertFalse(body["matched"])
+
+    def test_empty_text_rejected(self):
+        code, body = self.post("/api/command", {})
+        self.assertEqual(code, 400)
+
+    def test_hands_unreachable_reported(self):
+        def boom(intent):
+            raise ConnectionRefusedError("hands yok")
+        with mock.patch.object(node, "_hands_apply", boom):
+            code, body = self.post("/api/command", {"text": "cmd ac"})
+        self.assertEqual(code, 200)
+        self.assertTrue(body["matched"])
+        self.assertIn("hands yok", body["hands_error"])
+
+
 class TestChatHistory(unittest.TestCase):
-    """Sohbet baglami: onceki turlar sonraki istemde yer alir, sinirlidir."""
 
     def setUp(self):
         with node.CHAT_LOCK:

@@ -336,5 +336,64 @@ class TestFeedStream(unittest.TestCase):
         node.NodeHandler.do_GET(FakeHandler())  # istisna sizarsa test hata verir
 
 
+class TestSuspendedRegistry(ApiBase):
+    """Faz2: askiya alinan surecler gorunur ve geri alma akisi kaydi temizler."""
+
+    class FakeProc:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def name(self):
+            return "notepad.exe"
+
+        def suspend(self):
+            pass
+
+        def resume(self):
+            pass
+
+        def terminate(self):
+            pass
+
+    def setUp(self):
+        super().setUp()
+        with node.SUSPEND_LOCK:
+            node.SUSPENDED.clear()
+        self.addCleanup(lambda: node.SUSPENDED.clear())
+
+    def test_suspend_registers_and_resume_clears(self):
+        with mock.patch.object(node.psutil, "Process", self.FakeProc), \
+             mock.patch.object(node.psutil, "pid_exists", lambda pid: True):
+            code, _ = self.post("/api/action", {"pid": 4322, "action": "suspend"})
+            self.assertEqual(code, 200)
+            self.assertEqual([x["pid"] for x in node._suspended_list()], [4322])
+            code, _ = self.post("/api/action", {"pid": 4322, "action": "resume"})
+            self.assertEqual(code, 200)
+        self.assertEqual(node._suspended_list(), [])
+
+    def test_terminate_clears_registry(self):
+        with node.SUSPEND_LOCK:
+            node.SUSPENDED[500] = {"pid": 500, "name": "x.exe", "t": "t"}
+        with mock.patch.object(node.psutil, "Process", self.FakeProc), \
+             mock.patch.object(node.psutil, "pid_exists", lambda pid: True):
+            code, _ = self.post("/api/action", {"pid": 500, "action": "terminate"})
+        self.assertEqual(code, 200)
+        self.assertEqual(node._suspended_list(), [])
+
+    def test_dead_pid_pruned(self):
+        with node.SUSPEND_LOCK:
+            node.SUSPENDED[501] = {"pid": 501, "name": "x.exe", "t": "t"}
+        with mock.patch.object(node.psutil, "pid_exists", lambda pid: False):
+            self.assertEqual(node._suspended_list(), [])
+
+    def test_state_exposes_suspended(self):
+        with node.SUSPEND_LOCK:
+            node.SUSPENDED[502] = {"pid": 502, "name": "y.exe", "t": "t"}
+        with mock.patch.object(node.psutil, "pid_exists", lambda pid: True):
+            code, body = self.get("/api/state")
+        self.assertEqual(code, 200)
+        self.assertIn("suspended", body)
+
+
 if __name__ == "__main__":
     unittest.main()

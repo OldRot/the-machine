@@ -1145,6 +1145,18 @@ def _query_int(path: str, key: str, default: int, lo: int = 1, hi: int = 1000) -
         pass
     return default
 
+# ---------------------------- askida surecler (Faz2) ----------------------------
+
+SUSPENDED = {}
+SUSPEND_LOCK = threading.Lock()
+
+def _suspended_list():
+    """Suspend edilip geri alinmayan canli surecler; olmus pidler temizlenir."""
+    with SUSPEND_LOCK:
+        for pid in [p for p in SUSPENDED if not psutil.pid_exists(p)]:
+            del SUSPENDED[pid]
+        return [dict(v) for v in SUSPENDED.values()]
+
 class NodeHandler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -1164,6 +1176,7 @@ class NodeHandler(BaseHTTPRequestHandler):
         elif self.path.startswith("/api/state"):
             with NODE_LOCK:
                 data = dict(NODE_STATE)
+            data["suspended"] = _suspended_list()
             with ETW_LOCK:
                 data["etw"] = dict(ETW_STATE)
             with K1_LOCK:
@@ -1324,6 +1337,12 @@ class NodeHandler(BaseHTTPRequestHandler):
                 self._json({"error": "bilinmeyen action"}, 400)
                 return
             con = db(); store_action(con, pid, name, act, "ok", ""); con.close()
+            if act == "suspend":
+                with SUSPEND_LOCK:
+                    SUSPENDED[pid] = {"pid": pid, "name": name, "t": ts()}
+            elif act in ("resume", "terminate", "kill"):
+                with SUSPEND_LOCK:
+                    SUSPENDED.pop(pid, None)
             log_line(f"action ok pid={pid} name={name} action={act}")
             self._json({"ok": True, "pid": pid, "action": act, "name": name})
         except Exception as e:

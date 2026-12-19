@@ -1149,6 +1149,7 @@ def _etw_worker():
         return
     backoff = 2
     while True:
+        wait_s = backoff
         try:
             # Lokal Turkce Windows'ta logman/tracerpt cikitisi cp1254 olabilir:
             # text=True varsayilan kodlamayla cozulunce worker coker. Her zaman
@@ -1174,6 +1175,7 @@ def _etw_worker():
                     continue
             set_state(available=True, reason="", last_t=ts())
             log_line(f"etw: session active {sess}")
+            count_before = ETW_STATE.get("count", 0)
             proc = subprocess.Popen(["tracerpt", "-rt", sess], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                     text=True, encoding="utf-8", errors="replace", bufsize=1)
             interesting = ("ProcessStart", "ProcessStop", "ThreadStart", "ThreadStop", "ImageLoad", "ImageUnload")
@@ -1197,8 +1199,15 @@ def _etw_worker():
                     if len(ETW_PENDING) > 500:
                         del ETW_PENDING[:len(ETW_PENDING)-500]
             rc = proc.poll()
-            set_state(available=False, reason=f"tracerpt akisi kapandi (rc={rc})", last_t=ts())
-            log_line(f"etw: tracerpt ended rc={rc}")
+            if ETW_STATE.get("count", 0) > count_before:
+                set_state(available=False, reason=f"tracerpt akisi kapandi (rc={rc})", last_t=ts())
+                log_line(f"etw: tracerpt ended rc={rc}")
+            else:
+                # Bu Windows surumunde tracerpt realtime oturumu WMI veri
+                # saglayicisi olarak tanimiyor: sik denemek anlamsiz.
+                wait_s = 300
+                set_state(available=False, reason="tracerpt bu Windows surumunde realtime ETW oturumunu okuyamiyor (WMI saglayicisi taninmadi) - K1 surucu alternatifi", last_t=ts())
+                log_line("etw: tracerpt realtime oturumu okuyamiyor; 5 dk sonra tekrar denenecek")
         except Exception as e:
             set_state(available=False, reason=f"etw hata: {e}", last_t=ts())
             log_line(f"etw: error {e}")
@@ -1208,7 +1217,7 @@ def _etw_worker():
             except Exception:
                 pass
             subprocess.run(["logman", "stop", sess, "-ets"], capture_output=True)
-        time.sleep(backoff)
+        time.sleep(wait_s)
         backoff = min(backoff * 2, 30)
 
 # ---------------------------- K1 kernel sensor (KMDF, test) ----------------------------
@@ -1658,6 +1667,7 @@ def main():
 
 if __name__ == "__main__":
     main()
+
 
 
 

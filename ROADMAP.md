@@ -46,7 +46,7 @@ Kanıt (son): commitler `496b949` (K0), `01cdf70` (Faz2 UI), `0221e01` (Faz3 yü
 - [ ] Exe boyutu küçültme (<200 MB hedef) - collect-all yerine hedefli toplama.
 - [ ] İlk açılış model kontrolü/indirme yardımcısı + net hata durumu.
 - [ ] İkon/sürüm gösterimi iyileştirme.
-- [ ] Tek tık başlat/durdur akışı (script/kısayol).
+- [x] Tek tık başlat/durdur akışı - `TheMachine-Baslat.cmd`, `TheMachine-Durdur.cmd`, `serve.cmd` (node API :8798).
 - [x] README/ROADMAP sürüm senkronu (bu güncelleme).
 
 ## Faz 6 - K1 Kernel sürücü (KMDF) (v0.5) [BAŞLADI]

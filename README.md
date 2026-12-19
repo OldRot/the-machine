@@ -41,6 +41,9 @@ Run the desktop app:
 python machine_app.py
 ```
 
+Windows kısa yol: `TheMachine-Baslat.cmd` (başlat) / `TheMachine-Durdur.cmd` (durdur);
+node API için `serve.cmd` (:8798).
+
 CLI:
 
 ```sh

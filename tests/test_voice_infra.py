@@ -460,11 +460,17 @@ class TestHandsServer(unittest.TestCase):
         req = urllib.request.Request(
             f"http://127.0.0.1:{self.port}{path}",
             data=json.dumps(obj).encode(), headers=headers, method="POST")
-        try:
-            with urllib.request.urlopen(req, timeout=5) as r:
-                return r.status, json.loads(r.read())
-        except urllib.error.HTTPError as e:
-            return e.code, json.loads(e.read())
+        for attempt in (1, 2):
+            try:
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    return r.status, json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read())
+            except ConnectionError:
+                # Windows yerel yigininda nadiren gorulen baglanti kopmasi
+                # (10053); sunucu tarafi durum degismedigi icin tek tekrar.
+                if attempt == 2:
+                    raise
 
     def _token(self):
         return hands.CONFIG.get("hands_token", "")

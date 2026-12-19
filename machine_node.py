@@ -1291,6 +1291,8 @@ class NodeHandler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
             last_seq = -1
+            with FACE_LOCK:
+                FEED_CLIENTS["n"] += 1
             try:
                 while True:
                     with FACE_LOCK:
@@ -1302,6 +1304,9 @@ class NodeHandler(BaseHTTPRequestHandler):
                     time.sleep(0.03)
             except ConnectionError:  # BrokenPipe/Reset/Aborted (Windows 10053 dahil)
                 pass
+            finally:
+                with FACE_LOCK:
+                    FEED_CLIENTS["n"] -= 1
             return
         else:
             self._json({"error": "not found"}, 404)
@@ -1434,6 +1439,7 @@ def _agent_pids():
     return set()
 FACE_LOCK = threading.Lock()
 FACE_JPEG = {"data": None, "seq": 0}
+FEED_CLIENTS = {"n": 0}  # aktif MJPEG izleyici sayisi (bosa JPEG uretimini onlemek icin)
 FACE_PENDING = []  # unknown-face events (no image) drained by node worker
 FACE_MATCH_THRESHOLD = 0.15
 
@@ -1525,6 +1531,10 @@ def _face_worker():
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
     try:
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)  # destekleyen arka uclarda kuyruk kuculur
+    except Exception:
+        pass
+    try:
         opts = vision.FaceLandmarkerOptions(
             base_options=BaseOptions(model_asset_path=str(FACE_MODEL)),
             running_mode=vision.RunningMode.VIDEO,
@@ -1552,9 +1562,16 @@ def _face_worker():
     last_unknown_event_t = 0.0
     frame_n = 0
     while True:
-        ok, frame = cap.read()
-        if not ok:
-            time.sleep(0.05)
+        # Kuyrukta biriken eski kareleri at: her zaman EN YENI kare islenir,
+        # boylece isleme yavassa bile goruntu gecikmesi birikmez.
+        ok = False
+        while cap.grab():
+            ok = True
+        frame = None
+        if ok:
+            ok, frame = cap.retrieve()
+        if not ok or frame is None:
+            time.sleep(0.01)
             continue
         t0 = time.time()
         now_ms = int(t0 * 1000)
@@ -1687,7 +1704,7 @@ def _face_worker():
         agent_on = _agent_active()
         frame_n += 1
         ok2, buf = (False, None)
-        if not agent_on or frame_n % 3 == 0:
+        if FEED_CLIENTS["n"] > 0 and (not agent_on or frame_n % 3 == 0):
             ok2, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 72])
         with FACE_LOCK:
             FACE_STATE.update({"available": True, "reason": "", "faces": faces, "landmarks": landmarks_ds, "fps": round(min(fps_ema, 120.0), 1), "t": ts(), "admin_enrolled": bool(admin_prints.get("front"))})

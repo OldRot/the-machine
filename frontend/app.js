@@ -88,6 +88,9 @@ function bootRow(tag, text) {
   return row.querySelector('.status');
 }
 function bootProgress(pct) { el.bootProgressBar.style.width = pct + '%'; }
+document.querySelectorAll('#bootLines p').forEach((p, i) => {
+  setTimeout(() => p.classList.add('in'), 450 + i * 230);
+});
 
 async function listCameras(selectedId) {
   try {
@@ -446,6 +449,7 @@ function updateTelemetry(now) {
 }
 
 function updateStats(now) {
+  if (!state.statsAt) { state.statsAt = now; state.frames = 0; return; } // ilk karede sahte FPS uretme
   if (now - state.statsAt < 500) return;
   const dt = now - state.statsAt;
   state.statsAt = now;
@@ -454,7 +458,10 @@ function updateStats(now) {
   el.feedFps.textContent = state.fps ? `${state.fps} FPS` : '— FPS';
   el.inferValue.textContent = `${state.procMs.toFixed(1)} MS`;
   el.signalValue.textContent = state.fps ? Math.round(clamp(state.fps / 30, 0, 1) * 100) + '%' : '—';
-  el.trackCount.textContent = pad(state.lock > 45 && state.box ? 1 : 0);
+  // Yuz dugumu modunda hareket kutusu (state.box) hic olusmaz; takip edilen
+  // yuzu de "SUBJECTS" sayacina yansit.
+  const faceLive = state.faceMode && state.facePresent && (performance.now() - state.lastFaceT < 800);
+  el.trackCount.textContent = pad(faceLive || (state.lock > 45 && state.box) ? 1 : 0);
 }
 
 function applySubjectUI(relevant) {
@@ -500,6 +507,7 @@ function midnightReset() {
   }
 }
 
+let _calloutTimer = 0;
 function openCase(relevant, f) {
   state.subject = true;
   state.relevantClass = relevant;
@@ -517,7 +525,8 @@ function openCase(relevant, f) {
   log(`CASE OPENED · ${trackId} · ${relevant ? 'RELEVANT' : 'PRESENT'}`);
   if (relevant) log('ANOMALY CORRELATION · FILE FLAGGED');
   beep(relevant ? 1180 : 880, 0.09, 0.045);
-  setTimeout(() => { el.callout.hidden = true; }, 9000);
+  clearTimeout(_calloutTimer); // yeni dosya eskisinin zamanlayicisiyla erken kapanmasin
+  _calloutTimer = setTimeout(() => { el.callout.hidden = true; }, 9000);
 }
 
 function escalateCase() {
@@ -541,9 +550,12 @@ function onFaceArrive(f) {
   }
 }
 
+let _facePolling = false;
 async function pollFace() {
+  if (_facePolling) return; // 150 ms aralikta ust uste istek birikmesin
+  _facePolling = true;
   try {
-    const res = await fetch('http://127.0.0.1:8798/api/face', { cache: 'no-store' });
+    const res = await fetch('http://127.0.0.1:8798/api/face', { cache: 'no-store', signal: AbortSignal.timeout(4000) });
     if (!res.ok) return;
     const d = await res.json();
     state.faceData = d;
@@ -567,7 +579,15 @@ async function pollFace() {
       state.facePrevC = null;
       log('SUBJECT LEFT FRAME');
     }
-  } catch (e) { /* node feed kesilirse son kare kalir */ }
+  } catch (e) {
+    // node yanit vermiyorsa eski "yuz var" durumunu takili birakma
+    if (state.facePresent && performance.now() - state.lastFaceT > 1200) {
+      state.facePresent = false;
+      state.facePrevC = null;
+    }
+  } finally {
+    _facePolling = false;
+  }
 }
 
 let _stateCache = { t: 0, p: null };
@@ -616,6 +636,9 @@ async function pollNode() {
 }
 
 function frameLoop(now) {
+  // Dongu her zaman devam eder: kamera degisimi gibi kisa state.live=false
+  // araliklarinda durursa bir daha hic yeniden baslamazdi.
+  requestAnimationFrame(frameLoop);
   if (!state.live) return;
   if (!state.faceMode) analyze();
   state.frames++;
@@ -626,7 +649,6 @@ function frameLoop(now) {
   drawOverlay(now);
   updateTelemetry(now);
   updateStats(now);
-  requestAnimationFrame(frameLoop);
 }
 
 function setSwitch(elm, on) { elm.setAttribute('aria-checked', String(on)); }
@@ -697,6 +719,7 @@ el.subjectName.addEventListener('input', () => {
 });
 
 document.addEventListener('keydown', (e) => {
+  if (!state.live) return; // konsol acilmadan kisayollar (ozellikle G) calismasin
   const tag = (e.target.tagName || '').toLowerCase();
   if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
   const k = e.key.toLowerCase();
@@ -726,6 +749,7 @@ window.__machine = { state, midnightReset, openCase };
     const r = await fetch(api+path,{method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body||{}), signal:AbortSignal.timeout(6000)});
     return await r.json();
   }
+  const clean = (v)=>String(v==null?'':v).replace(/[<>&]/g,''); // innerHTML'e giren node metinleri
 
   const panel = document.createElement('section');
   panel.id = 'vesper-control';
@@ -845,7 +869,7 @@ window.__machine = { state, midnightReset, openCase };
       const s = await fetchState();
       const admin = s.admin || {};
       const etw = s.etw || {};
-      const an = (s.anomalies||[]).length;
+      const an = (s.anomalies || s.events || []).length; // /api/state "anomalies" vermez; events son olaylardir
       const fg = s.foreground || {};
       const fgTxt = fg.name ? `${fg.name} / ${String(fg.title||'').slice(0,28)}` : '-';
       const ver = s.version || '?'; const up = s.uptime_s!=null ? s.uptime_s+'s' : '?'; const rc = s.rules_count!=null ? s.rules_count : '?';
@@ -855,7 +879,7 @@ window.__machine = { state, midnightReset, openCase };
       const k1Last = k1.last_t ? String(k1.last_t).slice(11,19) : '-';
       const k1Count = k1.count!=null ? k1.count : 0;
       const k1Drop = k1.dropped!=null ? k1.dropped : 0;
-      const face = (s.faces&&s.faces[0])||null;
+      const face = ((await jget('/api/face').catch(() => ({}))).faces || [])[0] || null; // /api/state yuz verisi icermez
       const liveness = face && face.liveness ? (face.liveness.ok?'CANLI':'STATIK') : '-';
       const pose = face && face.match_pose ? face.match_pose : '-';
       const dist = face && face.match_dist!=null ? Number(face.match_dist).toFixed(3) : '-';
@@ -864,7 +888,7 @@ window.__machine = { state, midnightReset, openCase };
       renderProcs(s.processes || []);
       try{
         const a = await jget('/api/audit?limit=8');
-        const items = (a.actions||[]).map(x=>`<div>${String(x.t||'').slice(11,19)} ${x.result} ${x.action} pid=${x.pid} ${String(x.name||'').replace(/[<>&]/g,'')}</div>`).join('');
+        const items = (a.actions||[]).map(x=>`<div>${clean(String(x.t||'').slice(11,19))} ${clean(x.result)} ${clean(x.action)} pid=${clean(x.pid)} ${clean(x.name)}</div>`).join('');
         audit.innerHTML = items || '<div style="color:#567">audit bos</div>';
       }catch(_){ }
     }catch(e){

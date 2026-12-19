@@ -557,12 +557,15 @@ button{cursor:pointer}
    ============================================================ */
 .ctl-panel{
   position:fixed;right:10px;bottom:10px;z-index:9999;
+  display:none;
   width:min(520px,calc(100vw - 20px));max-height:46vh;overflow:auto;
   background:linear-gradient(180deg,rgba(12,14,15,.97),rgba(6,8,9,.98));
   border:1px solid var(--line-2);padding:8px;
   font-family:var(--mono);font-size:9px;line-height:1.5;letter-spacing:.04em;color:var(--muted);
   scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.14) transparent;
 }
+/* Kontrol paneli yalnizca konsol acildiktan sonra gorunur (boot ekranini kapatmaz). */
+#app.is-live ~ .ctl-panel{display:block}
 .ctl-panel::-webkit-scrollbar{width:4px}
 .ctl-panel::-webkit-scrollbar-thumb{background:rgba(255,255,255,.14)}
 .ctl-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;padding-bottom:6px;border-bottom:1px solid var(--line)}

@@ -779,6 +779,7 @@ window.__machine = { state, midnightReset, openCase };
       <button class="ctl-btn danger" id="vc-run">Uygula</button>
     </div>
     <div class="ctl-list" id="vc-procs"></div>
+    <div class="ctl-list" id="vc-susp"></div>
     <div class="ctl-audit" id="vc-audit"></div>
   `;
   document.body.appendChild(panel);
@@ -834,6 +835,27 @@ window.__machine = { state, midnightReset, openCase };
     }catch(e){ st.textContent='erisim yok: '+e.message; }
   };
 
+  function renderSuspended(list){
+    const box = $('vc-susp');
+    if (!box) return;
+    box.innerHTML = (list || []).map(p => `<div class="ctl-proc">
+        <span class="pid">${p.pid}</span>
+        <span class="pname">${String(p.name || '?').replace(/[<>&]/g, '')}</span>
+        <span class="pmetric">${p.t ? String(p.t).slice(11, 19) : ''}</span>
+        <button class="ctl-mini" data-resume="${p.pid}">devam</button>
+      </div>`).join('') || '<div class="ctl-status">askida surec yok</div>';
+    box.querySelectorAll('button[data-resume]').forEach(btn => {
+      btn.onclick = async () => {
+        const pid = parseInt(btn.getAttribute('data-resume'), 10);
+        try {
+          const r = await jpost('/api/action', { pid, action: 'resume' });
+          log((r.ok ? 'ACTION OK ' : 'ACTION ERR ') + 'resume pid=' + pid + (r.error ? ' ' + r.error : ''));
+          refresh();
+        } catch (e) { st.textContent = 'erisim yok: ' + e.message; }
+      };
+    });
+  }
+
   function renderProcs(list){
     const top = (list||[]).slice().sort((a,b)=>(b.cpu||0)-(a.cpu||0)).slice(0,12);
     procs.innerHTML = top.map(p=>{
@@ -886,6 +908,7 @@ window.__machine = { state, midnightReset, openCase };
       st.textContent = `v=${ver} up=${up} | admin=${admin.is_admin?'EVET':'HAYIR'} | etw=${etw.available?'AKTIF':'KAPALI'} n=${etwCount} son=${etwLast} | k1=${k1.available?'AKTIF':'KAPALI'} n=${k1Count} d=${k1Drop} son=${k1Last} | face=${face?face.role:'YOK'} d=${dist} pose=${pose} live=${liveness} | rules=${rc} | olay=${an} | fg=${fgTxt}`;
       st.style.color = admin.is_admin ? '#7CFF7C' : '#ffdf7c';
       renderProcs(s.processes || []);
+      renderSuspended(s.suspended || []);
       try{
         const a = await jget('/api/audit?limit=8');
         const items = (a.actions||[]).map(x=>`<div>${clean(String(x.t||'').slice(11,19))} ${clean(x.result)} ${clean(x.action)} pid=${clean(x.pid)} ${clean(x.name)}</div>`).join('');

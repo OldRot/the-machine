@@ -5,13 +5,13 @@ Faz6'nın iskeleti. K0 (user-mode ETW) zaten çalışıyor; K1 aynı olay ailesi
 
 ## Durum
 
-- [x] Sürücü iskeleti: `driver/machine_k1.c` (KMDF, control/root aygıt, IOCTL, ring buffer)
+- [x] Sürücü: `driver/machine_k1.c` (KMDF, non-PnP control device, IOCTL, ring buffer)
 - [x] Ortak ABI: `driver/machine_k1.h` (user mode + kernel; Python ctypes ile birebir)
-- [x] Kurulum tanımı: `driver/machine_k1.inf` (root\machine_k1, KMDF servis)
+- [x] Kurulum: `install.ps1` (test sertifikası + imza + `sc create/start`); INF gerekmez
 - [x] Build hattı dosyaları: `driver/machine_k1.vcxproj` + `build.ps1`
 - [x] İlk derleme kanıtı: `build\k1\x64\Debug\machine_k1.sys` (12.288 bayt, KMDF/Universal)
 - [ ] User-mode istemci: `machine_node.py` içinde K1 okuma (ctypes, admin kontrolü) - istemci hazır (`k1_client.py`), node'a bağlı
-- [ ] Test imzalama + yükleme kanıtı (kullanıcı adımı)
+- [x] Test imzalama + yükleme kanıtı: `MachineK1` RUNNING, `k1_client` aygıtı açtı
 
 ## Mimari
 
@@ -85,3 +85,4 @@ güvenlik ayarlarını değiştirmez, yalnız kontrol eder. Kaldırma sonrası p
 - Python ctypes istemcisi ve node entegrasyonu.
 - Image notify'ta system-mode görselleri ayıklama / işaretleme.
 - Yük testi: ring dolum davranışı, Dropped sayacı doğrulaması.
+

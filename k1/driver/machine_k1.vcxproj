@@ -57,6 +57,8 @@
     </ClCompile>
     <Link>
       <SubSystem>Native</SubSystem>
+      <!-- SDDL_DEVOBJ_SYS_ALL_ADM_ALL sabiti wdmsec.lib'de tanimli (control device guvenligi). -->
+      <AdditionalDependencies>wdmsec.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>

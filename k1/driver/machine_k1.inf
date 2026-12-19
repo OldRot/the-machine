@@ -1,6 +1,5 @@
-; machine_k1.inf - THE MACHINE K1 sensör sürücüsü (KMDF, yalnız test imzalı).
-; Kurulum: WDK kurulduktan sonra devcon/pnputil ile root\machine_k1 aygıtı olarak.
-; Üretim imzası YOKTUR; test-signing + yeniden başlatma olmadan yüklenmez.
+; machine_k1.inf - THE MACHINE K1 kernel sensor (KMDF, test-signed only).
+; Install: devcon install machine_k1.inf root\machine_k1  (admin + test-signing)
 
 [Version]
 Signature   = "$WINDOWS$"
@@ -8,7 +7,6 @@ Class       = System
 ClassGuid   = {4D36E97D-E325-11CE-BFC1-08002BE10318}
 Provider    = %ProviderName%
 DriverVer   = 12/19/2026,0.1.0.0
-CatalogFile = machine_k1.cat
 
 [DestinationDirs]
 DefaultDestDir = 12
@@ -51,7 +49,7 @@ KmdfLibraryVersion = 1.15
 ProviderName          = "The Machine Project"
 DeviceName            = "THE MACHINE K1 Sensor"
 ServiceDesc           = "THE MACHINE K1 kernel sensor (test)"
-DiskName              = "THE MACHINE K1 surucu diski"
+DiskName              = "THE MACHINE K1 driver disk"
 SPSVCINST_ASSOCSERVICE = 0x00000002
 SERVICE_KERNEL_DRIVER = 1
 SERVICE_DEMAND_START  = 3

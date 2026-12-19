@@ -1246,12 +1246,18 @@ def _k1_worker():
             with K1_LOCK:
                 K1_STATE.update(available=True, reason="")
             log_line("k1: sensor acildi")
-            tick = 0
+            last_stats = 0.0
             while True:
-                events = client.get_events(64)
-                if not events and client.last_error is not None:
-                    raise RuntimeError(f"k1 aygit hatasi: winerr={client.last_error}")
-                if events:
+                # Ring buffer hizla doluyor (saniyede binlerce olay): partileri
+                # ust uste bosalt, ancak kuyruk bosaldiysa kisa uyku ver.
+                drained = 0
+                while drained < 8192:
+                    events = client.get_events(256)
+                    if not events:
+                        if client.last_error is not None:
+                            raise RuntimeError(f"k1 aygit hatasi: winerr={client.last_error}")
+                        break
+                    drained += len(events)
                     now_t = ts()
                     with K1_LOCK:
                         for raw in events:
@@ -1263,13 +1269,13 @@ def _k1_worker():
                                 K1_PENDING.append(ev)
                         if len(K1_PENDING) > 500:
                             del K1_PENDING[:len(K1_PENDING)-500]
-                tick += 1
-                if tick % 10 == 0:
+                if time.time() - last_stats > 2.0:
+                    last_stats = time.time()
                     stats = client.get_stats()
                     if stats is not None:
                         with K1_LOCK:
                             K1_STATE["dropped"] = stats.get("dropped", 0)
-                time.sleep(0.5)
+                time.sleep(0.05)
         except Exception as e:
             with K1_LOCK:
                 K1_STATE.update(available=False, reason=f"k1 hata: {e}")

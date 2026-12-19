@@ -1,5 +1,5 @@
 //
-// machine_k1.c - THE MACHINE K1 kernel sensörü (KMDF).
+// machine_k1.c - THE MACHINE K1 kernel sensörü (KMDF, non-PnP control device).
 //
 // Amaç: process/thread/image-load olaylarını çekirdekten toplayıp ring buffer'a
 // yazmak ve IOCTL ile user mode'a (machine_node.py) vermek.
@@ -10,11 +10,13 @@
 //    telemetriyle çalışmaya devam eder (K0 ETW gibi).
 //  - Ring dolarsa en yeni olay düşürülür ve Dropped sayacı artar.
 //
-// DURUM: İSKELET - WDK kurulunca derlenecek. Test imzalı olmadan yüklenmez.
+// Kurulum (INF gerekmez):  sc create MachineK1 type= kernel binPath= machine_k1.sys
+//                          sc start MachineK1
 //
 
 #include <ntddk.h>
 #include <wdf.h>
+#include <wdmsec.h>
 #include "machine_k1.h"
 
 #define K1_TAG '1mKT'
@@ -34,6 +36,7 @@ typedef struct _K1_CONTEXT {
 // Tek örnekli sürücü: tüm geri çağırmalar bu global halkaya yazar.
 static K1_CONTEXT g_K1;
 static K1_EVENT_ENTRY g_Ring[K1_RING_SIZE];
+static WDFDEVICE g_Device;
 
 static VOID K1Push(_In_ const K1_EVENT_ENTRY *Event)
 {
@@ -224,34 +227,7 @@ static VOID K1EvtIoDeviceControl(
     WdfRequestCompleteWithInformation(Request, status, info);
 }
 
-// ------------------------------ KMDF yaşam döngüsü ------------------------------
-
-static NTSTATUS K1EvtDeviceAdd(_In_ WDFDRIVER Driver, _Inout_ PWDFDEVICE_INIT DeviceInit)
-{
-    NTSTATUS status;
-    WDFDEVICE device;
-    WDF_IO_QUEUE_CONFIG queueConfig;
-    UNICODE_STRING symlink;
-
-    UNREFERENCED_PARAMETER(Driver);
-
-    WdfDeviceInitSetIoType(DeviceInit, WdfDeviceIoBuffered);
-
-    status = WdfDeviceCreate(&DeviceInit, WDF_NO_OBJECT_ATTRIBUTES, &device);
-    if (!NT_SUCCESS(status)) {
-        return status;
-    }
-
-    RtlInitUnicodeString(&symlink, K1_SYMLINK_NAME);
-    status = WdfDeviceCreateSymbolicLink(device, &symlink);
-    if (!NT_SUCCESS(status)) {
-        return status;
-    }
-
-    WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&queueConfig, WdfIoQueueDispatchSequential);
-    queueConfig.EvtIoDeviceControl = K1EvtIoDeviceControl;
-    return WdfIoQueueCreate(device, &queueConfig, WDF_NO_OBJECT_ATTRIBUTES, WDF_NO_HANDLE);
-}
+// ------------------------------ yaşam döngüsü ------------------------------
 
 static VOID K1UnregisterCallbacks(VOID)
 {
@@ -272,6 +248,10 @@ static VOID K1EvtDriverUnload(_In_ WDFDRIVER Driver)
 {
     UNREFERENCED_PARAMETER(Driver);
     K1UnregisterCallbacks();
+    if (g_Device != NULL) {
+        WdfObjectDelete(g_Device);  // sembolik baglanti da silinir
+        g_Device = NULL;
+    }
 }
 
 NTSTATUS DriverEntry(_In_ PDRIVER_OBJECT DriverObject, _In_ PUNICODE_STRING RegistryPath)
@@ -279,6 +259,10 @@ NTSTATUS DriverEntry(_In_ PDRIVER_OBJECT DriverObject, _In_ PUNICODE_STRING Regi
     NTSTATUS status;
     WDF_DRIVER_CONFIG config;
     WDFDRIVER driver;
+    PWDFDEVICE_INIT deviceInit;
+    WDF_IO_QUEUE_CONFIG queueConfig;
+    UNICODE_STRING devName;
+    UNICODE_STRING symlink;
 
     KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_INFO_LEVEL, "machine_k1: DriverEntry\n"));
 
@@ -301,7 +285,8 @@ NTSTATUS DriverEntry(_In_ PDRIVER_OBJECT DriverObject, _In_ PUNICODE_STRING Regi
     status = PsSetLoadImageNotifyRoutine(K1ImageNotify);
     g_K1.ImageNotify = NT_SUCCESS(status) ? 1 : 0;
 
-    WDF_DRIVER_CONFIG_INIT(&config, K1EvtDeviceAdd);
+    WDF_DRIVER_CONFIG_INIT(&config, WDF_NO_EVENT_CALLBACK);
+    config.DriverInitFlags |= WdfDriverInitNonPnpDriver;
     config.EvtDriverUnload = K1EvtDriverUnload;
 
     status = WdfDriverCreate(DriverObject, RegistryPath, WDF_NO_OBJECT_ATTRIBUTES, &config, &driver);
@@ -311,5 +296,47 @@ NTSTATUS DriverEntry(_In_ PDRIVER_OBJECT DriverObject, _In_ PUNICODE_STRING Regi
         K1UnregisterCallbacks();
         return status;
     }
+
+    // Non-PnP kontrol aygiti: \Device\TheMachineK1 + \DosDevices\TheMachineK1
+    deviceInit = WdfControlDeviceInitAllocate(driver, &SDDL_DEVOBJ_SYS_ALL_ADM_ALL);
+    if (deviceInit == NULL) {
+        K1UnregisterCallbacks();
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    WdfDeviceInitSetIoType(deviceInit, WdfDeviceIoBuffered);
+    WdfDeviceInitSetDeviceType(deviceInit, FILE_DEVICE_UNKNOWN);
+    RtlInitUnicodeString(&devName, K1_DEVICE_NAME);
+    status = WdfDeviceInitAssignName(deviceInit, &devName);
+    if (!NT_SUCCESS(status)) {
+        WdfDeviceInitFree(deviceInit);
+        K1UnregisterCallbacks();
+        return status;
+    }
+    status = WdfDeviceCreate(&deviceInit, WDF_NO_OBJECT_ATTRIBUTES, &g_Device);
+    if (!NT_SUCCESS(status)) {
+        WdfDeviceInitFree(deviceInit);
+        K1UnregisterCallbacks();
+        return status;
+    }
+    RtlInitUnicodeString(&symlink, K1_SYMLINK_NAME);
+    status = WdfDeviceCreateSymbolicLink(g_Device, &symlink);
+    if (!NT_SUCCESS(status)) {
+        WdfObjectDelete(g_Device);
+        g_Device = NULL;
+        K1UnregisterCallbacks();
+        return status;
+    }
+
+    WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&queueConfig, WdfIoQueueDispatchSequential);
+    queueConfig.EvtIoDeviceControl = K1EvtIoDeviceControl;
+    status = WdfIoQueueCreate(g_Device, &queueConfig, WDF_NO_OBJECT_ATTRIBUTES, WDF_NO_HANDLE);
+    if (!NT_SUCCESS(status)) {
+        WdfObjectDelete(g_Device);
+        g_Device = NULL;
+        K1UnregisterCallbacks();
+        return status;
+    }
+
+    WdfControlFinishInitializing(g_Device);
     return STATUS_SUCCESS;
 }

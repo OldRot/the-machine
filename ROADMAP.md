@@ -50,13 +50,15 @@ Kanıt (son): commitler `496b949` (K0), `01cdf70` (Faz2 UI), `0221e01` (Faz3 yü
 - [ ] İlk açılış model kontrolü/indirme yardımcısı + net hata durumu.
 - [ ] İkon/sürüm gösterimi iyileştirme.
 
-## Faz 6 - K1 Kernel sürücü (KMDF) (v0.5) [BAŞLADI]
-Risk kabulü: kullanıcı 2026-12-19'da onay verdi (test-signing/Secure Boot/HVCI etkisi belgelendi).
-- [x] KMDF iskelet + ring buffer + IOCTL (`k1/driver/machine_k1.c`) + ortak ABI header + INF.
+## Faz 6 - K1 Kernel sürücü (KMDF) (v0.5) [ÇALIŞIYOR]
+Risk kabulü: kullanıcı 2026-12-19'da onay verdi (test-signing/Secure Boot/HVCI etkisi belgelendi; Secure Boot ve HVCI kullanıcı tarafından kapatıldı).
+- [x] KMDF çekirdek sensörü (control device, non-PnP) + ring buffer + IOCTL (`k1/driver/machine_k1.c`) + ortak ABI header.
 - [x] Fail-safe tasarım: veto yok, legacy notify fallback, user-mode fallback.
-- [x] Build hattı (vcxproj + build.ps1) - ilk `.sys` derlemesi PASS (2026-12-19).
+- [x] Build hattı (vcxproj + build.ps1) - `.sys` derlemesi PASS.
 - [x] Process/thread/image-load notify -> node (user-mode istemci: `k1_client.py` + `_k1_worker` + frontend durum satırı).
-- [ ] Test imzalama + yükleme kanıtı (kullanıcı adımları: WDK, testsigning, reboot).
+- [x] **Test imzalama + yükleme kanıtı**: test sertifikası (CN=THE MACHINE TEST) oluşturuldu, `.sys` imzalandı, `sc create MachineK1` + `sc start` -> RUNNING; `k1_client` aygıtı açtı (`pushed=63`, ABI doğrulandı).
+- [x] Node entegrasyonu canlı: yükseltilmiş node K1 olaylarını işliyor (`k1: True`, count artıyor).
+- [ ] Ring buffer yük testi: hızlı tüketimle dropped sayacının doğrulanması.
 - [ ] Self-protect (ObRegisterCallbacks) sadece kendi süreç.
 
 ## Faz 7 - K2 Genişletme (v0.9) [K1 sonrası]

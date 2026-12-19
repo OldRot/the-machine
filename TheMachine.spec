@@ -4,6 +4,15 @@ datas = [('frontend', 'frontend')]
 binaries = []
 hiddenimports = []
 
+# Ana Python ortamındaki ML/medya yığını uygulamaya dahil değil; PyInstaller'ın
+# zincirleme toplamasını engelle (exe boyutu esas buradan şişiyordu).
+excludes = [
+    'torch', 'torchaudio', 'torchvision', 'transformers', 'matplotlib',
+    'pandas', 'scipy', 'numba', 'llvmlite', 'paddle', 'yt_dlp', 'librosa',
+    'soundfile', 'av', 'cv2', 'tensorflow', 'IPython', 'jedi', 'parso',
+    'sklearn', 'sympy', 'onnxruntime', 'mediapipe', 'notebook', 'pytest',
+]
+
 
 a = Analysis(
     ['machine_app.py'],
@@ -14,7 +23,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=excludes,
     noarchive=False,
     optimize=0,
 )

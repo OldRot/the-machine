@@ -204,12 +204,14 @@ def demo_loop(pipe: VoicePipeline, chat=False):
         print("\n[voice] cikis", flush=True)
 
 
-def _energy_vad(samples, threshold=0.012):
+def _energy_vad(samples, threshold=None):
     """Basit enerji VAD (indirimsiz). samples: float32 numpy."""
     import numpy as np
 
     if samples is None or len(samples) == 0:
         return False
+    if threshold is None:
+        threshold = float(CONFIG.get("energy_vad_threshold", 0.012))
     rms = float(np.sqrt(np.mean(np.square(samples.astype(np.float32)))))
     return rms >= threshold
 

@@ -1150,21 +1150,31 @@ def _etw_worker():
     backoff = 2
     while True:
         try:
-            subprocess.run(["logman", "stop", sess, "-ets"], capture_output=True)
+            # Lokal Turkce Windows'ta logman/tracerpt cikitisi cp1254 olabilir:
+            # text=True varsayilan kodlamayla cozulunce worker coker. Her zaman
+            # errors=replace ile oku (parse yalniz ASCII alanlara dayanir).
+            _run = lambda args: subprocess.run(args, capture_output=True, text=True,
+                                              encoding="utf-8", errors="replace")
+            _run(["logman", "stop", sess, "-ets"])
             # clean orphan session name collisions best-effort
-            r = subprocess.run(["logman", "create", "trace", sess, "-ow", "-p", "Microsoft-Windows-Kernel-Process", "0xFFFFFFFF", "-rt"], capture_output=True, text=True)
+            r = _run(["logman", "create", "trace", sess, "-ow", "-p", "Microsoft-Windows-Kernel-Process", "0xFFFFFFFF", "-rt"])
             if r.returncode != 0:
-                r2 = subprocess.run(["logman", "create", "trace", sess, "-ow", "-p", "{22FB2CD6-0E7B-422B-A0C7-2FAD1FD0CD16}", "0xFFFFFFFF", "-rt"], capture_output=True, text=True)
+                # ayni isimden kalmis bir oturum olabilir: durdurup bir kez daha dene
+                _run(["logman", "stop", sess, "-ets"])
+                r = _run(["logman", "create", "trace", sess, "-ow", "-p", "Microsoft-Windows-Kernel-Process", "0xFFFFFFFF", "-rt"])
+            if r.returncode != 0:
+                r2 = _run(["logman", "create", "trace", sess, "-ow", "-p", "{22FB2CD6-0E7B-422B-A0C7-2FAD1FD0CD16}", "0xFFFFFFFF", "-rt"])
                 if r2.returncode != 0:
                     # logman hatalari cogunlukla stdout'a yazar; ikisini de tasi.
                     err = ((r.stdout or '') + ' ' + (r.stderr or '') + ' ' + (r2.stdout or '') + ' ' + (r2.stderr or '')).strip()[:240]
-                    set_state(available=False, reason=f"logman oturumu acilamadi: {err}")
-                    log_line(f"etw: logman fail {err}")
+                    set_state(available=False, reason=f"logman oturumu acilamadi rc={r.returncode}/{r2.returncode}: {err}")
+                    log_line(f"etw: logman fail rc={r.returncode}/{r2.returncode} {err}")
                     time.sleep(backoff); backoff = min(backoff * 2, 30)
                     continue
             set_state(available=True, reason="", last_t=ts())
             log_line(f"etw: session active {sess}")
-            proc = subprocess.Popen(["tracerpt", "-rt", sess], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+            proc = subprocess.Popen(["tracerpt", "-rt", sess], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, encoding="utf-8", errors="replace", bufsize=1)
             interesting = ("ProcessStart", "ProcessStop", "ThreadStart", "ThreadStop", "ImageLoad", "ImageUnload")
             for line in proc.stdout:
                 kind = next((k for k in interesting if k in line), None)

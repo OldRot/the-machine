@@ -1,7 +1,6 @@
 @echo off
 setlocal
 set "ROOT=%~dp0"
-set "THEMACHINE_TTS_DIR=%ROOT%.tts"
 set "EXE=%ROOT%dist\TheMachine\TheMachine.exe"
 if exist "%EXE%" (
   start "" "%EXE%"

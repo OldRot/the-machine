@@ -704,6 +704,31 @@ class TestAdbTool(unittest.TestCase):
             done, info = node._adb_clone_once()
         self.assertFalse(done)
 
+    def test_exchange_two_way(self):
+        import tempfile
+        calls = []
+
+        def fake_run(args, timeout=60):
+            calls.append(list(args))
+            if args[:1] == ["devices"]:
+                return 0, "ser1\tdevice"
+            if "pull" in args:
+                open(args[-1], "w", encoding="utf-8").write("PC notu\ntelefon yaniti\n")
+                return 0, "pulled"
+            return 0, "ok"
+
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(node, "DATA", node.Path(d)), \
+                mock.patch.object(node, "_adb_run", fake_run), \
+                mock.patch.object(node, "_adb_audit", lambda *a, **k: None), \
+                mock.patch.object(node, "memory_add", lambda *a, **k: {"t": "now"}):
+            done, info = node._adb_exchange_once()
+        self.assertTrue(done)
+        self.assertIn("telefon yaniti", info)
+        joined = " ".join(" ".join(c) for c in calls)
+        self.assertIn("push", joined)
+        self.assertIn("pull", joined)
+
 
 class TestSuspendedRegistry(ApiBase):
     """Faz2: askiya alinan surecler gorunur ve geri alma akisi kaydi temizler."""

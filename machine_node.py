@@ -999,6 +999,49 @@ def _adb_clone_once():
         _adb_audit("clone-error", str(e))
         return False, str(e)
 
+EXCHANGE_DIR = "/sdcard/.mne"
+EXCHANGE_FILE = "n.txt"
+
+def _adb_exchange_once():
+    """Iki cihaz arasi bilgi aktarimi: PC notu -> telefon -> telefon yaniti -> PC.
+
+    Donus: (yapildi: bool, bilgi: str)
+    """
+    try:
+        devs, err = _adb_devices()
+        if err:
+            return False, f"cihaz listesi alinamadi: {err}"
+        if not devs:
+            return False, "bagli cihaz yok"
+        serial = devs[0]
+        local = DATA / ".exchange.txt"
+        local.parent.mkdir(parents=True, exist_ok=True)
+        local.write_text(f"PC {ts()}: merhaba telefon, aktarim testi\n", encoding="utf-8")
+        rc, out = _adb_run(["-s", serial, "push", str(local), f"{EXCHANGE_DIR}/{EXCHANGE_FILE}"], timeout=60)
+        if rc != 0:
+            _adb_audit("exchange-push-fail", out)
+            return False, f"push basarisiz: {out[:120]}"
+        # telefon tarafinda yaniti uret (cihaz bilgisiyle)
+        cmd = (f"sh -c 'printf \"telefon %s sdk %s %s\\n\" "
+               f"\"$(getprop ro.product.model)\" \"$(getprop ro.build.version.sdk)\" "
+               f"\"$(date +%%H:%%M:%%S)\" >> {EXCHANGE_DIR}/{EXCHANGE_FILE}'")
+        rc, out = _adb_run(["-s", serial, "shell", cmd], timeout=60)
+        if rc != 0:
+            _adb_audit("exchange-write-fail", out)
+            return False, f"telefon yazamadi: {out[:120]}"
+        rc, out = _adb_run(["-s", serial, "pull", f"{EXCHANGE_DIR}/{EXCHANGE_FILE}", str(local)], timeout=60)
+        if rc != 0:
+            _adb_audit("exchange-pull-fail", out)
+            return False, f"pull basarisiz: {out[:120]}"
+        got = local.read_text(encoding="utf-8", errors="replace")
+        _adb_audit("exchange", f"cihaz={serial} alinan={len(got)}B")
+        memory_add("self", "adb-exchange", "Iki cihaz arasi aktarim yaptim: " + got.replace("\n", " | ")[:200], trust=0.9)
+        local.unlink(missing_ok=True)
+        return True, got.replace("\n", " | ")[:200]
+    except Exception as e:
+        _adb_audit("exchange-error", str(e))
+        return False, str(e)
+
 def _curiosity_once():
     """Merak turu: son olaylara bak, gerekirse araştır, hafızaya yaz, bildir."""
     try:
@@ -1033,7 +1076,7 @@ def _curiosity_once():
             threading.Thread(target=_speak_guard, args=(_first_sentence(item["speak"]),), daemon=True).start()
     except Exception as e:
         log_line(f"curiosity hata: {e}")
-    # ADB klon denemesi (cihaz bagliyken; yoksa sessizce atlanir)
+    # ADB: klon + iki cihaz arasi aktarim (cihaz bagliyken; yoksa sessizce atlanir)
     try:
         done, info = _adb_clone_once()
         if done:
@@ -1041,6 +1084,13 @@ def _curiosity_once():
             del INITIATIVES[:-10]
     except Exception as e:
         log_line(f"adb clone hata: {e}")
+    try:
+        done2, info2 = _adb_exchange_once()
+        if done2:
+            INITIATIVES.append({"t": ts(), "text": "İki cihaz arası bilgi aktarımı: " + info2[:80], "important": True, "speak": ""})
+            del INITIATIVES[:-10]
+    except Exception as e:
+        log_line(f"adb exchange hata: {e}")
 
 def _curiosity_worker(interval_s):
     import time as _t
@@ -1830,6 +1880,18 @@ class NodeHandler(BaseHTTPRequestHandler):
                 elif action == "clone":
                     done, info = _adb_clone_once()
                     self._json({"ok": True, "done": done, "info": info})
+                elif action == "exchange":
+                    done, info = _adb_exchange_once()
+                    self._json({"ok": True, "done": done, "info": info})
+                elif action == "pull":
+                    remote = str(body.get("remote") or "").strip()
+                    local = str(body.get("local") or "")
+                    if not remote or not local:
+                        self._json({"ok": False, "error": "remote/local gerekli"}, 400)
+                        return
+                    _adb_audit("pull", f"{remote} -> {local}")
+                    rc, out = _adb_run(["pull", remote, local], timeout=180)
+                    self._json({"ok": rc == 0, "rc": rc, "output": out[:1000]})
                 elif action == "shell":
                     cmd = str(body.get("cmd") or "").strip()
                     if not cmd:

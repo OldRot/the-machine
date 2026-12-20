@@ -42,6 +42,7 @@ from typing import Any
 import psutil
 
 import k1_client
+import memory_store
 from voice_core import CommandBook, gate_intent
 
 try:
@@ -851,36 +852,51 @@ def _personality_prompt():
         parts.append("Gelişimin: " + str(p["development"]) + ".")
     return " ".join(parts)
 
+_MEM_STORES = {}
+_MEM_STORES_LOCK = threading.Lock()
+
+def _mem_store():
+    """SQLite hafıza deposu (MEMORY_PATH yanına memory.db); ilk açılışta JSONL göçü."""
+    db_path = MEMORY_PATH.with_name("memory.db")
+    key = str(db_path)
+    with _MEM_STORES_LOCK:
+        st = _MEM_STORES.get(key)
+        if st is None:
+            st = memory_store.MemoryStore(db_path)
+            try:
+                st.migrate_jsonl(MEMORY_PATH)
+            except Exception:
+                pass
+            _MEM_STORES[key] = st
+        return st
+
 def memory_add(kind, source, text, trust=0.7):
-    """Kalıcı hafızaya kaynak etiketli kayıt ekler (eklemeli dosya)."""
-    rec = {"t": ts(), "kind": str(kind), "source": str(source), "text": str(text)[:1000], "trust": float(trust)}
+    """Kalıcı hafızaya kayıt ekler (SQLite, hash zincirli, FTS5 indeksli)."""
     try:
-        MEMORY_PATH.parent.mkdir(parents=True, exist_ok=True)
-        with MEMORY_PATH.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        return rec
+        return _mem_store().add(kind, source, text, trust=trust)
     except Exception:
-        return rec
+        return {"t": ts(), "kind": str(kind), "source": str(source),
+                "text": str(text)[:1000], "trust": float(trust)}
 
 def memory_recent(n=12):
     try:
-        lines = MEMORY_PATH.read_text(encoding="utf-8").splitlines()[-400:]
-        out = []
-        for line in lines:
-            try:
-                out.append(json.loads(line))
-            except Exception:
-                continue
-        return out[-n:]
+        return _mem_store().recent(n)
     except Exception:
         return []
 
-def _memory_prompt():
-    recs = memory_recent(10)
+def memory_search(query, limit=10):
+    """Sorguya ilgili kayıtları getirir (FTS5 + önem + güncellik; erişim pekiştirilir)."""
+    try:
+        return _mem_store().search(query, limit=limit)
+    except Exception:
+        return memory_recent(limit)
+
+def _memory_prompt(query=None):
+    recs = memory_search(query, 8) if query else memory_recent(10)
     if not recs:
         return ""
     lines = [f"- [{r.get('kind')}/{r.get('source')}] {r.get('text', '')}" for r in recs]
-    return "Kalıcı hafızandan son kayıtlar:\n" + "\n".join(lines) + "\n"
+    return "Kalıcı hafızandan ilgili kayıtlar:\n" + "\n".join(lines) + "\n"
 
 # ---------------------------- ADB araci (telefona erisim) ----------------------------
 
@@ -1142,7 +1158,7 @@ def _chat_prompt(text):
     ctx = "".join(("KULLANICI" if r == "user" else "MACHINE") + ": " + t + "\n" for r, t in hist)
     hints = _command_hints()
     pers = _personality_prompt()
-    mem = _memory_prompt()
+    mem = _memory_prompt(text)
     backend = _chat_cfg()["backend"]
     _bk = _chat_cfg()["backend"]
     backend_note = ("Not: Su anki sohbet arka ucu BULUT tabanlidir (" + str(_chat_cfg().get("model") or "") + "); "
@@ -1175,12 +1191,37 @@ def _chat_prompt(text):
             + "\n" + (("ÖNCEKİ KONUŞMA (yalnız bağlam içindir; üslup kuralları her zaman geçerli):\n" + ctx + "\n") if ctx else "")
             + "KULLANICI:\n" + str(text) + "\n\nMACHINE:")
 
+_CHAT_SESSION = {"id": None}
+
+def _chat_session():
+    if _CHAT_SESSION["id"] is None:
+        _CHAT_SESSION["id"] = _mem_store().start_session()
+    return _CHAT_SESSION["id"]
+
+def _restore_chat_history():
+    """Son konuşma turlarını kalıcı depodan geri yükler (yeniden başlatmada sıfırlanmaz)."""
+    try:
+        hist = _mem_store().recent_messages(CHAT_HISTORY_MAX)
+        with CHAT_LOCK:
+            CHAT_HISTORY[:] = hist[-CHAT_HISTORY_MAX:]
+        if hist:
+            log_line(f"chat gecmisi geri yuklendi: {len(hist)} mesaj")
+    except Exception:
+        pass
+
 def _chat_record(text, ans):
     if not ans:
         return
     with CHAT_LOCK:
         CHAT_HISTORY.extend([("user", str(text)), ("assistant", ans)])
         del CHAT_HISTORY[:-CHAT_HISTORY_MAX]
+    try:
+        st = _mem_store()
+        sid = _chat_session()
+        st.add_message(sid, "user", str(text))
+        st.add_message(sid, "assistant", ans)
+    except Exception:
+        pass
 
 def chat_answer(text):
     """Kullanici metnine Turkce sohbet yaniti (secili arka uc, kisa baglamli)."""
@@ -2042,6 +2083,7 @@ class NodeHandler(BaseHTTPRequestHandler):
             self._json({"error": str(e)}, 400)
 
 def cmd_serve(args):
+    _restore_chat_history()
     worker = threading.Thread(target=_node_worker, args=(max(2, int(args.interval)),), daemon=True)
     worker.start()
     etw_worker = threading.Thread(target=_etw_worker, daemon=True)

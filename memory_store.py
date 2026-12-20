@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+"""Kalıcı hafıza deposu (Faz A): SQLite + FTS5 + önem puanı + hash zinciri.
+
+Şema: memories / memories_fts (FTS5) / entities / edges / sessions / messages / meta.
+JSONL göçü eklemeli ve tekrar çalıştırılabilir (meta.migrated_jsonl_lines).
+Eski memory.jsonl kayıtları silinmez; göç sonrası arşiv olarak kalır.
+Getirme: FTS5/BM25 + salience + recency (Faz C'de vektör kanalı eklenecek).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+# kind -> baz önem ağırlığı
+_KIND_W = {"self": 0.9, "user": 0.85, "dialogue": 0.8, "world": 0.6}
+_LOCK = threading.Lock()
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS memories(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  t TEXT NOT NULL, kind TEXT NOT NULL, source TEXT NOT NULL, text TEXT NOT NULL,
+  trust REAL NOT NULL DEFAULT 0.7, salience REAL NOT NULL DEFAULT 0.5,
+  uses INTEGER NOT NULL DEFAULT 0, last_used TEXT,
+  valid INTEGER NOT NULL DEFAULT 1, embedding BLOB,
+  hash TEXT NOT NULL, prev_hash TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS entities(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, type TEXT NOT NULL DEFAULT 'misc');
+CREATE TABLE IF NOT EXISTS edges(
+  src INTEGER NOT NULL, dst INTEGER NOT NULL, rel TEXT NOT NULL, t TEXT NOT NULL,
+  weight REAL NOT NULL DEFAULT 1.0, PRIMARY KEY(src, dst, rel));
+CREATE TABLE IF NOT EXISTS sessions(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, started TEXT NOT NULL, ended TEXT, summary TEXT);
+CREATE TABLE IF NOT EXISTS messages(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER, t TEXT NOT NULL,
+  role TEXT NOT NULL, text TEXT NOT NULL);
+CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+  text, kind, source, content='memories', content_rowid='id');
+CREATE TRIGGER IF NOT EXISTS mem_ai AFTER INSERT ON memories BEGIN
+  INSERT INTO memories_fts(rowid, text, kind, source) VALUES(new.id, new.text, new.kind, new.source);
+END;
+CREATE TRIGGER IF NOT EXISTS mem_au AFTER UPDATE OF text, kind, source ON memories BEGIN
+  INSERT INTO memories_fts(memories_fts, rowid, text, kind, source)
+    VALUES('delete', old.id, old.text, old.kind, old.source);
+  INSERT INTO memories_fts(rowid, text, kind, source) VALUES(new.id, new.text, new.kind, new.source);
+END;
+CREATE TRIGGER IF NOT EXISTS mem_ad AFTER DELETE ON memories BEGIN
+  INSERT INTO memories_fts(memories_fts, rowid, text, kind, source)
+    VALUES('delete', old.id, old.text, old.kind, old.source);
+END;
+"""
+
+
+def _salience(kind, trust):
+    w = _KIND_W.get(str(kind), 0.5)
+    return round(max(0.05, min(1.0, w * (0.5 + 0.5 * float(trust)))), 4)
+
+
+def _chain_hash(prev, t, kind, source, text):
+    return hashlib.sha256(f"{prev}|{t}|{kind}|{source}|{text}".encode("utf-8")).hexdigest()
+
+
+def _fts_query(q):
+    """Serbest metni güvenli FTS5 sorgusuna çevirir: terimler OR + önek."""
+    toks = re.findall(r"[0-9a-zA-ZçÇğĞıİöÖşŞüÜ]+", str(q or ""), flags=re.UNICODE)
+    toks = [t for t in toks if len(t) >= 2][:12]
+    if not toks:
+        return ""
+    return " OR ".join(f'"{t}"*' for t in toks)
+
+
+def _row(r, keys):
+    return {k: r[k] for k in keys}
+
+
+_MEM_KEYS = ("id", "t", "kind", "source", "text", "trust", "salience", "uses",
+             "last_used", "valid")
+
+
+class MemoryStore:
+    def __init__(self, db_path):
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        with _LOCK:
+            con = self._connect()
+            try:
+                con.executescript(_SCHEMA)
+                con.commit()
+            finally:
+                con.close()
+
+    def _connect(self):
+        con = sqlite3.connect(str(self.db_path), timeout=30)
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("PRAGMA synchronous=NORMAL")
+        return con
+
+    # ---------------- göç ----------------
+    def migrate_jsonl(self, jsonl_path):
+        """memory.jsonl satırlarını idempotent ekler; eklenen kayıt sayısını döndürür."""
+        p = Path(jsonl_path)
+        if not p.exists():
+            return 0
+        try:
+            lines = p.read_text(encoding="utf-8").splitlines()
+        except Exception:
+            return 0
+        added = 0
+        with _LOCK:
+            con = self._connect()
+            try:
+                row = con.execute("SELECT v FROM meta WHERE k='migrated_jsonl_lines'").fetchone()
+                done = int(row[0]) if row else 0
+                for line in lines[done:]:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        r = json.loads(line)
+                    except Exception:
+                        continue
+                    self._add_locked(con, r.get("kind", "world"), r.get("source", "jsonl"),
+                                     str(r.get("text", ""))[:1000], float(r.get("trust", 0.7)),
+                                     t=str(r.get("t", "")) or None)
+                    added += 1
+                con.execute("INSERT INTO meta(k,v) VALUES('migrated_jsonl_lines',?) "
+                            "ON CONFLICT(k) DO UPDATE SET v=excluded.v", (str(len(lines)),))
+                con.commit()
+            finally:
+                con.close()
+        return added
+
+    # ---------------- yazma ----------------
+    def _add_locked(self, con, kind, source, text, trust, t=None):
+        t = t or time.strftime("%Y-%m-%d %H:%M:%S %z")
+        row = con.execute("SELECT v FROM meta WHERE k='last_hash'").fetchone()
+        prev = row[0] if row else ""
+        h = _chain_hash(prev, t, kind, source, text)
+        cur = con.execute(
+            "INSERT INTO memories(t,kind,source,text,trust,salience,hash,prev_hash) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            (t, str(kind), str(source), str(text)[:1000], float(trust),
+             _salience(kind, trust), h, prev))
+        con.execute("INSERT INTO meta(k,v) VALUES('last_hash',?) "
+                    "ON CONFLICT(k) DO UPDATE SET v=excluded.v", (h,))
+        return {"id": cur.lastrowid, "t": t, "kind": str(kind), "source": str(source),
+                "text": str(text)[:1000], "trust": float(trust),
+                "salience": _salience(kind, trust), "uses": 0, "last_used": None, "valid": 1}
+
+    def add(self, kind, source, text, trust=0.7, t=None):
+        with _LOCK:
+            con = self._connect()
+            try:
+                rec = self._add_locked(con, kind, source, text, trust, t=t)
+                con.commit()
+                return rec
+            finally:
+                con.close()
+
+    def _touch_locked(self, con, ids, now):
+        for mid in ids:
+            con.execute("UPDATE memories SET uses=uses+1, last_used=?, "
+                        "salience=MIN(1.0, salience+0.05) WHERE id=?", (now, mid))
+
+    # ---------------- okuma / getirme ----------------
+    def recent(self, n=12):
+        con = self._connect()
+        try:
+            rows = con.execute(
+                f"SELECT {','.join(_MEM_KEYS)} FROM memories WHERE valid=1 "
+                "ORDER BY id DESC LIMIT ?", (int(n),)).fetchall()
+            return [_row(r, _MEM_KEYS) for r in reversed(rows)]
+        finally:
+            con.close()
+
+    def count(self):
+        con = self._connect()
+        try:
+            return con.execute("SELECT COUNT(*) FROM memories").fetchone()[0]
+        finally:
+            con.close()
+
+    def search(self, query, limit=10, touch=True):
+        """FTS5/BM25 + salience + recency ile hibrit getirme; dönen kayıtları pekiştirir."""
+        q = _fts_query(query)
+        recs = []
+        if q:
+            con = self._connect()
+            try:
+                try:
+                    rows = con.execute(
+                        "SELECT m.id,m.t,m.kind,m.source,m.text,m.trust,m.salience,m.uses,"
+                        "m.last_used,m.valid, bm25(memories_fts) AS rnk "
+                        "FROM memories_fts JOIN memories m ON m.id=memories_fts.rowid "
+                        "WHERE memories_fts MATCH ? AND m.valid=1 ORDER BY rnk ASC LIMIT ?",
+                        (q, int(limit) * 3)).fetchall()
+                except sqlite3.Error:
+                    rows = []
+                now = time.time()
+                scored = []
+                for r in rows:
+                    rel = 1.0 / (1.0 + abs(r["rnk"]))
+                    try:
+                        rt = time.strptime(r["t"][:19], "%Y-%m-%d %H:%M:%S")
+                        age_d = max(0.0, (now - time.mktime(rt)) / 86400.0)
+                    except Exception:
+                        age_d = 30.0
+                    recency = 1.0 / (1.0 + age_d / 30.0)
+                    score = 0.6 * rel + 0.3 * float(r["salience"]) + 0.1 * recency
+                    scored.append((score, _row(r, _MEM_KEYS)))
+                scored.sort(key=lambda x: -x[0])
+                recs = [r for _, r in scored[:int(limit)]]
+                if touch and recs:
+                    self._touch_locked(con, [r["id"] for r in recs],
+                                       time.strftime("%Y-%m-%d %H:%M:%S %z"))
+                    con.commit()
+                    for r in recs:
+                        r["uses"] = int(r["uses"]) + 1
+                        r["salience"] = round(min(1.0, float(r["salience"]) + 0.05), 4)
+            finally:
+                con.close()
+        if not recs:
+            recs = self.recent(int(limit))
+        return recs
+
+    def verify_chain(self):
+        """Hash zinciri bütünlüğü: (ok, kontrol_edilen_sayı)."""
+        con = self._connect()
+        try:
+            prev = ""
+            n = 0
+            for r in con.execute("SELECT t,kind,source,text,hash,prev_hash FROM memories ORDER BY id"):
+                if r["prev_hash"] != prev or r["hash"] != _chain_hash(prev, r["t"], r["kind"], r["source"], r["text"]):
+                    return False, n
+                prev = r["hash"]
+                n += 1
+            return True, n
+        finally:
+            con.close()
+
+    # ---------------- varlık grafiği ----------------
+    def entity_add(self, name, type="misc"):
+        with _LOCK:
+            con = self._connect()
+            try:
+                con.execute("INSERT INTO entities(name,type) VALUES(?,?) "
+                            "ON CONFLICT(name) DO NOTHING", (str(name), str(type)))
+                con.commit()
+                r = con.execute("SELECT id FROM entities WHERE name=?", (str(name),)).fetchone()
+                return r[0] if r else None
+            finally:
+                con.close()
+
+    def entity_link(self, src_name, rel, dst_name, t=None, weight=1.0):
+        s = self.entity_add(src_name)
+        d = self.entity_add(dst_name)
+        if s is None or d is None:
+            return False
+        with _LOCK:
+            con = self._connect()
+            try:
+                con.execute("INSERT INTO edges(src,dst,rel,t,weight) VALUES(?,?,?,?,?) "
+                            "ON CONFLICT(src,dst,rel) DO UPDATE SET weight=excluded.weight",
+                            (s, d, str(rel), t or time.strftime("%Y-%m-%d %H:%M:%S %z"), float(weight)))
+                con.commit()
+                return True
+            finally:
+                con.close()
+
+    # ---------------- sohbet kalıcılığı ----------------
+    def start_session(self):
+        with _LOCK:
+            con = self._connect()
+            try:
+                cur = con.execute("INSERT INTO sessions(started) VALUES(?)",
+                                  (time.strftime("%Y-%m-%d %H:%M:%S %z"),))
+                con.commit()
+                return cur.lastrowid
+            finally:
+                con.close()
+
+    def add_message(self, session_id, role, text, t=None):
+        with _LOCK:
+            con = self._connect()
+            try:
+                cur = con.execute("INSERT INTO messages(session_id,t,role,text) VALUES(?,?,?,?)",
+                                  (session_id, t or time.strftime("%Y-%m-%d %H:%M:%S %z"),
+                                   str(role), str(text)))
+                con.commit()
+                return cur.lastrowid
+            finally:
+                con.close()
+
+    def recent_messages(self, n=8):
+        con = self._connect()
+        try:
+            rows = con.execute("SELECT role,text FROM messages ORDER BY id DESC LIMIT ?",
+                               (int(n),)).fetchall()
+            return [(r["role"], r["text"]) for r in reversed(rows)]
+        finally:
+            con.close()

@@ -1,0 +1,68 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from memory_store import MemoryStore
+
+
+class TestMemoryStore(unittest.TestCase):
+    def setUp(self):
+        self._d = tempfile.TemporaryDirectory()
+        self.dir = Path(self._d.name)
+        self.store = MemoryStore(self.dir / "m.db")
+
+    def tearDown(self):
+        self._d.cleanup()
+
+    def test_add_recent_order(self):
+        self.store.add("world", "test", "bir kayıt")
+        self.store.add("self", "curiosity", "ikinci kayıt")
+        recs = self.store.recent(10)
+        self.assertEqual(len(recs), 2)
+        self.assertEqual(recs[0]["text"], "bir kayıt")
+        self.assertEqual(recs[0]["kind"], "world")
+
+    def test_search_fts_and_reinforce(self):
+        self.store.add("self", "adb", "telefon modeli Redmi")
+        self.store.add("world", "web", "hava durumu yagmurlu")
+        hits = self.store.search("telefon", limit=5)
+        self.assertEqual(hits[0]["text"], "telefon modeli Redmi")
+        self.assertEqual(hits[0]["uses"], 1)  # erişim pekiştirildi
+
+    def test_search_fallback_recent(self):
+        self.store.add("world", "test", "sadece bu var")
+        hits = self.store.search("alakasizkelime", limit=5)
+        self.assertEqual(len(hits), 1)
+
+    def test_hash_chain(self):
+        self.store.add("world", "a", "bir")
+        self.store.add("world", "b", "iki")
+        ok, n = self.store.verify_chain()
+        self.assertTrue(ok)
+        self.assertEqual(n, 2)
+
+    def test_migrate_jsonl_idempotent(self):
+        jl = self.dir / "memory.jsonl"
+        jl.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in (
+            {"t": "2026-01-01 10:00:00 +0300", "kind": "self", "source": "eski", "text": "bir", "trust": 0.9},
+            {"t": "2026-01-02 10:00:00 +0300", "kind": "world", "source": "eski", "text": "iki", "trust": 0.5},
+        )) + "\n", encoding="utf-8")
+        self.assertEqual(self.store.migrate_jsonl(jl), 2)
+        self.assertEqual(self.store.migrate_jsonl(jl), 0)
+        self.assertEqual(self.store.count(), 2)
+
+    def test_entities_edges(self):
+        self.assertIsNotNone(self.store.entity_add("telefon"))
+        self.assertTrue(self.store.entity_link("telefon", "bagli", "adb"))
+
+    def test_messages_persist(self):
+        sid = self.store.start_session()
+        self.store.add_message(sid, "user", "merhaba")
+        self.store.add_message(sid, "assistant", "selam")
+        self.assertEqual(self.store.recent_messages(4),
+                         [("user", "merhaba"), ("assistant", "selam")])
+
+
+if __name__ == "__main__":
+    unittest.main()

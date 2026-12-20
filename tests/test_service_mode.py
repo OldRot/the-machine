@@ -21,6 +21,39 @@ class TestServiceRouting(unittest.TestCase):
             self.assertEqual(machine_app.TheMachineSvc._svc_name_, "TheMachine")
             self.assertIn("--service", machine_app._service_binpath())
 
+    def test_start_web_binds_when_free(self):
+        import socket
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        free_port = s.getsockname()[1]
+        s.close()
+        orig = machine_app.WEB_PORT
+        machine_app.WEB_PORT = free_port
+        try:
+            web = machine_app.start_web()
+            self.assertIsNotNone(web)
+            import urllib.request
+            with urllib.request.urlopen(f"http://127.0.0.1:{free_port}/", timeout=5) as r:
+                self.assertEqual(r.status, 200)
+        finally:
+            machine_app.WEB_PORT = orig
+            if web is not None:
+                web.shutdown()
+
+    def test_start_web_no_double_bind(self):
+        # port zaten doluysa start_web mevcut sunucuyu kullanir (None doner), ikinci bag yapmaz
+        import socket
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        busy_port = s.getsockname()[1]
+        orig = machine_app.WEB_PORT
+        machine_app.WEB_PORT = busy_port
+        try:
+            self.assertIsNone(machine_app.start_web())
+        finally:
+            machine_app.WEB_PORT = orig
+            s.close()
+
     def test_data_dir_env_override(self):
         """THEMACHINE_DATA_DIR, SYSTEM altinda calisan serviste dogru yolu secer."""
         with tempfile.TemporaryDirectory() as d:

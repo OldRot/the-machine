@@ -116,11 +116,29 @@ def service_action(argv):
     return "gui"
 
 
-def serve_headless(mn, stop_event=None):
-    """Oturumsuz çalışma: penceresiz API + workers; stop_event gelince kapanır."""
-    srv = start_api(mn)
+def start_web():
+    """Tarayıcı arayüzünü (8777) başlatır; port doluysa mevcut sunucuyu kullanır."""
+    root = frontend_dir()
+    if not root.exists():
+        return None
+    if port_open(WEB_PORT):
+        return None
     try:
-        mn.log_line(f"service modu basladi pid={__import__('os').getpid()} api={'mevcut dugum' if srv is None else 'yeni'}")
+        handler = functools.partial(QuietHandler, directory=str(root))
+        web_srv = ThreadingHTTPServer(("127.0.0.1", WEB_PORT), handler)
+    except OSError:
+        return None
+    threading.Thread(target=web_srv.serve_forever, daemon=True).start()
+    return web_srv
+
+
+def serve_headless(mn, stop_event=None):
+    """Oturumsuz çalışma: penceresiz API + web arayüzü + workers; stop_event gelince kapanır."""
+    srv = start_api(mn)
+    web_srv = start_web()
+    try:
+        mn.log_line(f"service modu basladi pid={__import__('os').getpid()} "
+                    f"api={'mevcut dugum' if srv is None else 'yeni'} web={'acik' if web_srv else 'mevcut/kapali'}")
     except Exception:
         pass
     ev = stop_event or threading.Event()
@@ -128,6 +146,11 @@ def serve_headless(mn, stop_event=None):
     if srv is not None:
         try:
             srv.shutdown()
+        except Exception:
+            pass
+    if web_srv is not None:
+        try:
+            web_srv.shutdown()
         except Exception:
             pass
 

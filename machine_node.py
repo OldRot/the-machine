@@ -1652,11 +1652,27 @@ def _web_search(query, timeout=20):
         raw = r.read(1_000_000).decode("utf-8", errors="ignore")
     return _parse_ddg(raw)
 
+def _normalize_ps(cmd):
+    """Cift sarmalayici onlemi: komut zaten 'powershell/pwsh ... -Command ...' ise
+    ic govdeyi cikarir. Boylece _host_run'un bir kez daha sarmalamasiyla $_ / $? bozulmaz."""
+    c = str(cmd or "").strip()
+    low = c.lower()
+    if low.startswith("powershell") or low.startswith("pwsh"):
+        m = re.search(r"-Command\s+", c, re.I)
+        if m:
+            inner = c[m.end():].strip()
+            # Dis quotation isaretlerini bir kat soy (cift/tek eslesiyorsa)
+            if len(inner) >= 2 and inner[0] == inner[-1] and inner[0] in "\"'":
+                inner = inner[1:-1].strip()
+            return inner or c
+    return c
+
 def _host_run(cmd, timeout=120):
     """Ajansin kendi sectigi PowerShell komutunu calistirir; (rc, cikti) + denetim kaydi."""
     c = str(cmd or "").strip()
     if not c:
         return -1, ""
+    c = _normalize_ps(c)  # çift powershell sarmalayıcısını soy (kök neden düzeltmesi)
     try:
         r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", c],
                            capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -2024,6 +2040,8 @@ def _cognitive_once():
             + f"\nBu turda atılan adımlar:\n{hist_txt}"
             + f"\nİlgili hafıza: {mems[:900]}\n" + skills_txt + "\n"
             "Bu turda atacağın SIRADAKİ somut adımı seç (önceki adımlarının sonuçlarını gözeterek revize et). "
+            "host_cmd için HAM PowerShell yaz: 'powershell'/'pwsh' ve '-Command' ile SARMALAMA — komut zaten "
+            "PowerShell içinde çalıştırılır; sarmalarsan $_ ve $? değişkenleri bozulur. "
             "İstersen 2-3 aday üretip yarıştırabilirsin. Yalnızca JSON döndür: "
             "{\"candidates\": [{\"action_type\": \"web_search|web_url|host_cmd|adb_cmd|skill|note\", "
             "\"action\": \"<...>\", \"expected\": \"<...>\", \"confidence\": 0.0-1.0, \"score\": 0.0-1.0}]} "
@@ -2255,7 +2273,8 @@ def _curiosity_once():
             "Varsa tek kısa hipotez ve yapılacak araştırmayı söyle. "
             "İstersen kendin de araştırabilirsin: 'web_search' alanına arama sorgusu (internet), "
             "'web_url' alanına çekmek istediğin sayfanın adresi, 'host_cmd' alanına bu bilgisayarda "
-            "çalıştırmak istediğin tek PowerShell komutu yazabilirsin (hepsi opsiyonel; gerek yoksa null). "
+            "çalıştırmak istediğin tek PowerShell komutunu yazabilirsin — HAM PowerShell ('powershell -Command' "
+            "ile sarmalama; zaten PowerShell içinde çalışır, sarmalarsan $_ bozulur). Hepsi opsiyonel; gerek yoksa null. "
             'Yalnızca JSON döndür: {"finding": "<kısa bulgu veya null>", "important": true/false, '
             '"adb_cmd": "<adb alt komutu veya null>", "web_search": "<sorgu veya null>", '
             '"web_url": "<url veya null>", "host_cmd": "<powershell komutu veya null>"}'

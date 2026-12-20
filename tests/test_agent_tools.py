@@ -43,6 +43,36 @@ class TestHostRun(unittest.TestCase):
             self.assertEqual(rec["cmd"], "echo merhaba-ajan")
 
 
+class TestNormalizePs(unittest.TestCase):
+    """Cift powershell sarmalayici soucusu: $_ ve $? bozulmadan calismali (koken neden duzeltmesi)."""
+
+    def test_strips_powershell_wrapper(self):
+        cmd = 'powershell -NoProfile -Command "Get-Process | Where-Object { $_.Name -like \'coucou*\' }"'
+        out = node._normalize_ps(cmd)
+        self.assertIn("$_.Name", out)
+        self.assertFalse(out.lower().startswith("powershell"))
+        self.assertTrue(out.startswith("Get-Process"))
+
+    def test_strips_pwsh_wrapper(self):
+        out = node._normalize_ps('pwsh -Command "Get-Service | Where-Object { $_.Status }"')
+        self.assertIn("$_.Status", out)
+        self.assertFalse(out.lower().startswith("pwsh"))
+
+    def test_raw_command_untouched(self):
+        raw = "Get-Process | Where-Object { $_.Name }"
+        self.assertEqual(node._normalize_ps(raw), raw)
+
+    def test_plain_command_untouched(self):
+        raw = "netstat -ano -p UDP"
+        self.assertEqual(node._normalize_ps(raw), raw)
+
+    def test_host_run_survives_wrapped_command(self):
+        # $_ degerlenmeden calisir: process sayisi sayiyi donmeli, syntax hatasi olmamali
+        rc, out = node._host_run('powershell -NoProfile -Command "(Get-Process).Count"')
+        self.assertEqual(rc, 0)
+        self.assertTrue(out.strip().isdigit())
+
+
 class TestAdbGate(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()

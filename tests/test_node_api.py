@@ -92,12 +92,15 @@ class ApiBase(unittest.TestCase):
         p_db = mock.patch.object(node, "DB_PATH", self.db_path)
         p_log = mock.patch.object(node, "LOG_PATH", self.log_path)
         p_mem = mock.patch.object(node, "MEMORY_PATH", Path(self.tmp.name) / "memory.jsonl")
+        p_emb = mock.patch.object(node, "embed_text", return_value=None)
         p_db.start()
         p_log.start()
         p_mem.start()
+        p_emb.start()
         self.addCleanup(p_db.stop)
         self.addCleanup(p_log.stop)
         self.addCleanup(p_mem.stop)
+        self.addCleanup(p_emb.stop)
 
     def get(self, path):
         return _request(self.port, path)
@@ -484,6 +487,9 @@ class TestChatHistory(unittest.TestCase):
         p_mem = mock.patch.object(node, "MEMORY_PATH", Path(self._tmp.name) / "memory.jsonl")
         p_mem.start()
         self.addCleanup(p_mem.stop)
+        p_emb = mock.patch.object(node, "embed_text", return_value=None)
+        p_emb.start()
+        self.addCleanup(p_emb.stop)
 
     def test_previous_turns_included_and_bounded(self):
         prompts = []

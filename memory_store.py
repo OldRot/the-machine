@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import sqlite3
+import struct
 import threading
 import time
 from pathlib import Path
@@ -39,6 +41,9 @@ CREATE TABLE IF NOT EXISTS sessions(
 CREATE TABLE IF NOT EXISTS messages(
   id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER, t TEXT NOT NULL,
   role TEXT NOT NULL, text TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS memory_entities(
+  memory_id INTEGER NOT NULL, entity_id INTEGER NOT NULL,
+  PRIMARY KEY(memory_id, entity_id));
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
   text, kind, source, content='memories', content_rowid='id');
 CREATE TRIGGER IF NOT EXISTS mem_ai AFTER INSERT ON memories BEGIN
@@ -76,6 +81,20 @@ def _fts_query(q):
 
 def _row(r, keys):
     return {k: r[k] for k in keys}
+
+
+def _pack_vec(vec):
+    n = math.sqrt(sum(float(x) * float(x) for x in vec)) or 1.0
+    return struct.pack(f"<{len(vec)}f", *[float(x) / n for x in vec])
+
+
+def _unpack_vec(blob):
+    if not blob:
+        return []
+    return list(struct.unpack(f"<{len(blob) // 4}f", blob))
+
+
+_CAP_SEQ = re.compile(r"\b[A-ZÇĞİÖŞÜ][a-zçğıöşü]+(?:\s+[A-ZÇĞİÖŞÜ][a-zçğıöşü]+){0,2}\b")
 
 
 _MEM_KEYS = ("id", "t", "kind", "source", "text", "trust", "salience", "uses",
@@ -152,6 +171,7 @@ class MemoryStore:
              _salience(kind, trust), h, prev))
         con.execute("INSERT INTO meta(k,v) VALUES('last_hash',?) "
                     "ON CONFLICT(k) DO UPDATE SET v=excluded.v", (h,))
+        self._link_entities_locked(con, cur.lastrowid, str(text))
         return {"id": cur.lastrowid, "t": t, "kind": str(kind), "source": str(source),
                 "text": str(text)[:1000], "trust": float(trust),
                 "salience": _salience(kind, trust), "uses": 0, "last_used": None, "valid": 1}
@@ -163,6 +183,62 @@ class MemoryStore:
                 rec = self._add_locked(con, kind, source, text, trust, t=t)
                 con.commit()
                 return rec
+            finally:
+                con.close()
+
+    def _link_entities_locked(self, con, memory_id, text):
+        """Metindeki varlıkları memory_entities'e bağlar (bilinen adlar + büyük harf dizileri)."""
+        low = text.lower()
+        linked = set()
+        for eid, name in con.execute("SELECT id,name FROM entities").fetchall():
+            if name and name.lower() in low:
+                con.execute("INSERT OR IGNORE INTO memory_entities(memory_id,entity_id) VALUES(?,?)",
+                            (memory_id, eid))
+                linked.add(name.lower())
+        for m in _CAP_SEQ.finditer(text):
+            name = m.group(0)
+            if m.start() == 0:  # cümle başı büyük harfi ayırt et
+                parts = name.split()
+                if len(parts) < 2:
+                    continue
+                name = " ".join(parts[1:])
+            if name.lower() in linked or len(name) < 3:
+                continue
+            con.execute("INSERT INTO entities(name,type) VALUES(?, 'mention') "
+                        "ON CONFLICT(name) DO NOTHING", (name,))
+            row = con.execute("SELECT id FROM entities WHERE name=?", (name,)).fetchone()
+            if row:
+                con.execute("INSERT OR IGNORE INTO memory_entities(memory_id,entity_id) VALUES(?,?)",
+                            (memory_id, row[0]))
+                linked.add(name.lower())
+        for tok in re.findall(r"\b[A-Za-z0-9]{6,}\b", text):  # cihaz/model kodları (harf+rakam)
+            if not (any(ch.isdigit() for ch in tok) and any(ch.isalpha() for ch in tok)):
+                continue
+            if tok.lower() in linked:
+                continue
+            con.execute("INSERT INTO entities(name,type) VALUES(?, 'mention') "
+                        "ON CONFLICT(name) DO NOTHING", (tok,))
+            row = con.execute("SELECT id FROM entities WHERE name=?", (tok,)).fetchone()
+            if row:
+                con.execute("INSERT OR IGNORE INTO memory_entities(memory_id,entity_id) VALUES(?,?)",
+                            (memory_id, row[0]))
+                linked.add(tok.lower())
+
+    def backfill_entity_links(self, limit=100):
+        """Bağlantısı olmayan eski kayıtlara varlık bağlantılarını geriye dönük ekler."""
+        with _LOCK:
+            con = self._connect()
+            try:
+                ids = [r[0] for r in con.execute(
+                    "SELECT id FROM memories m WHERE valid=1 AND NOT EXISTS "
+                    "(SELECT 1 FROM memory_entities me WHERE me.memory_id=m.id) "
+                    "ORDER BY id ASC LIMIT ?", (int(limit),))]
+                for mid in ids:
+                    t = con.execute("SELECT text FROM memories WHERE id=?", (mid,)).fetchone()
+                    if t:
+                        self._link_entities_locked(con, mid, t[0])
+                con.commit()
+                return len(ids)
             finally:
                 con.close()
 
@@ -189,8 +265,74 @@ class MemoryStore:
         finally:
             con.close()
 
-    def search(self, query, limit=10, touch=True):
-        """FTS5/BM25 + salience + recency ile hibrit getirme; dönen kayıtları pekiştirir."""
+    # ---------------- vektör kanalı (Faz C) ----------------
+    def set_embedding(self, memory_id, vec):
+        if not vec:
+            return False
+        with _LOCK:
+            con = self._connect()
+            try:
+                con.execute("UPDATE memories SET embedding=? WHERE id=?",
+                            (_pack_vec(vec), int(memory_id)))
+                con.commit()
+                return True
+            finally:
+                con.close()
+
+    def vectors_missing(self, limit=25):
+        con = self._connect()
+        try:
+            rows = con.execute(
+                f"SELECT {','.join(_MEM_KEYS)} FROM memories WHERE valid=1 "
+                "AND embedding IS NULL ORDER BY id ASC LIMIT ?", (int(limit),)).fetchall()
+            return [_row(r, _MEM_KEYS) for r in rows]
+        finally:
+            con.close()
+
+    def vector_search(self, query_vec, limit=10):
+        """Kosinüs benzerliğiyle en yakın kayıtlar (normalize saklanır; sorgu da normalize)."""
+        if not query_vec:
+            return []
+        n = math.sqrt(sum(float(x) * float(x) for x in query_vec)) or 1.0
+        q = [float(x) / n for x in query_vec]
+        con = self._connect()
+        try:
+            rows = con.execute(
+                f"SELECT {','.join(_MEM_KEYS)}, embedding FROM memories "
+                "WHERE valid=1 AND embedding IS NOT NULL").fetchall()
+        finally:
+            con.close()
+        scored = []
+        for r in rows:
+            v = _unpack_vec(r["embedding"])
+            if len(v) != len(q):
+                continue
+            cos = sum(a * b for a, b in zip(q, v))
+            scored.append((cos, _row(r, _MEM_KEYS)))
+        scored.sort(key=lambda x: -x[0])
+        return [rec for _, rec in scored[:int(limit)]]
+
+    def graph_neighbors(self, memory_ids, limit=5):
+        """Aynı varlığa bağlı komşu anılar (çok adımlı hatırlama için 1 adım genişleme)."""
+        ids = [int(i) for i in (memory_ids or [])]
+        if not ids:
+            return []
+        ph = ",".join("?" * len(ids))
+        con = self._connect()
+        try:
+            rows = con.execute(
+                f"SELECT DISTINCT {','.join('m.' + k for k in _MEM_KEYS)} FROM memories m "
+                "JOIN memory_entities me2 ON me2.memory_id=m.id "
+                "JOIN memory_entities me1 ON me1.entity_id=me2.entity_id "
+                f"WHERE me1.memory_id IN ({ph}) AND m.valid=1 AND m.id NOT IN ({ph}) "
+                "ORDER BY m.salience DESC, m.id DESC LIMIT ?",
+                (*ids, *ids, int(limit))).fetchall()
+            return [_row(r, _MEM_KEYS) for r in rows]
+        finally:
+            con.close()
+
+    def search(self, query, limit=10, touch=True, query_vec=None):
+        """FTS5/BM25 + salience + recency; query_vec varsa vektör kanalı RRF ile birleşir."""
         q = _fts_query(query)
         recs = []
         if q:
@@ -219,6 +361,22 @@ class MemoryStore:
                     scored.append((score, _row(r, _MEM_KEYS)))
                 scored.sort(key=lambda x: -x[0])
                 recs = [r for _, r in scored[:int(limit)]]
+                if query_vec:  # vektör kanalıyla RRF birleştirme (Faz C)
+                    try:
+                        by_id = {r["id"]: r for _, r in scored}
+                        rank_score = {}
+                        for rank, (_, r) in enumerate(scored):
+                            rank_score[r["id"]] = rank_score.get(r["id"], 0.0) + 1.0 / (60 + rank)
+                        for rank, r in enumerate(self.vector_search(query_vec, int(limit) * 3)):
+                            by_id.setdefault(r["id"], r)
+                            rank_score[r["id"]] = rank_score.get(r["id"], 0.0) + 1.0 / (60 + rank)
+                        merged = sorted(by_id.values(),
+                                        key=lambda r: -(rank_score.get(r["id"], 0.0)
+                                                      * (1.0 + float(r["salience"]))))
+                        if merged:
+                            recs = merged[:int(limit)]
+                    except Exception:
+                        pass
                 if touch and recs:
                     self._touch_locked(con, [r["id"] for r in recs],
                                        time.strftime("%Y-%m-%d %H:%M:%S %z"))

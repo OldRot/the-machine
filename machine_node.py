@@ -870,10 +870,48 @@ def _mem_store():
             _MEM_STORES[key] = st
         return st
 
-def memory_add(kind, source, text, trust=0.7):
-    """Kalıcı hafızaya kayıt ekler (SQLite, hash zincirli, FTS5 indeksli)."""
+EMBED_MODEL = os.environ.get("THEMACHINE_EMBED_MODEL", "nomic-embed-text")
+_EMBED_DOWN_UNTIL = [0.0]
+
+def embed_text(text):
+    """Yerel gömme (Ollama nomic-embed-text); hata -> None (60sn soğuma)."""
+    if time.time() < _EMBED_DOWN_UNTIL[0]:
+        return None
+    payload = {"model": EMBED_MODEL, "prompt": str(text)[:2000]}
+    req = urllib.request.Request("http://127.0.0.1:11434/api/embeddings",
+                                 data=json.dumps(payload).encode("utf-8"),
+                                 headers={"Content-Type": "application/json"})
     try:
-        return _mem_store().add(kind, source, text, trust=trust)
+        with urllib.request.urlopen(req, timeout=20) as r:
+            data = json.loads(r.read().decode("utf-8", errors="ignore"))
+        emb = data.get("embedding") or []
+        return [float(x) for x in emb] or None
+    except Exception:
+        _EMBED_DOWN_UNTIL[0] = time.time() + 60
+        return None
+
+def _backfill_embeddings(limit=25):
+    """Gömmesi olmayan kayıtları doldurur (rüya turunda çağrılır)."""
+    st = _mem_store()
+    n = 0
+    try:
+        st.backfill_entity_links(100)
+    except Exception:
+        pass
+    for rec in st.vectors_missing(limit):
+        vec = embed_text(rec["text"])
+        if vec and st.set_embedding(rec["id"], vec):
+            n += 1
+    return n
+
+def memory_add(kind, source, text, trust=0.7):
+    """Kalıcı hafızaya kayıt ekler (SQLite, hash zincirli, FTS5 + vektör indeksli)."""
+    try:
+        rec = _mem_store().add(kind, source, text, trust=trust)
+        vec = embed_text(text)
+        if vec:
+            _mem_store().set_embedding(rec["id"], vec)
+        return rec
     except Exception:
         return {"t": ts(), "kind": str(kind), "source": str(source),
                 "text": str(text)[:1000], "trust": float(trust)}
@@ -885,9 +923,9 @@ def memory_recent(n=12):
         return []
 
 def memory_search(query, limit=10):
-    """Sorguya ilgili kayıtları getirir (FTS5 + önem + güncellik; erişim pekiştirilir)."""
+    """Sorguya ilgili kayıtları getirir (FTS5 + vektör RRF + önem; erişim pekiştirilir)."""
     try:
-        return _mem_store().search(query, limit=limit)
+        return _mem_store().search(query, limit=limit, query_vec=embed_text(query or ""))
     except Exception:
         return memory_recent(limit)
 
@@ -898,6 +936,12 @@ def _memory_prompt(query=None):
         for r in _mem_store().recent_by_kind("summary", 2):
             if r.get("id") not in have:
                 recs.append(r)
+                have.add(r.get("id"))
+        # varlık grafiğinden 1 adım komşular (Faz C)
+        for r in _mem_store().graph_neighbors([r.get("id") for r in recs if r.get("id")], 3):
+            if r.get("id") not in have:
+                recs.append(r)
+                have.add(r.get("id"))
     except Exception:
         pass
     if not recs:
@@ -959,6 +1003,12 @@ def _consolidate_once():
                 st.mark_consolidated([r["id"] for r in batch])
     except Exception as e:
         log_line(f"dream hafiza-ozeti hata: {e}")
+    try:
+        nb = _backfill_embeddings(25)
+        if nb:
+            log_line(f"dream: {nb} kayda gomme eklendi")
+    except Exception as e:
+        log_line(f"dream gomme hata: {e}")
     if did:
         log_line(f"dream: {did} ozet satiri islendi")
     return did

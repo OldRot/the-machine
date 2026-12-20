@@ -13,6 +13,9 @@ class TestDreamConsolidation(unittest.TestCase):
         p = mock.patch.object(node, "MEMORY_PATH", Path(self._tmp.name) / "memory.jsonl")
         p.start()
         self.addCleanup(p.stop)
+        pe = mock.patch.object(node, "embed_text", return_value=None)
+        pe.start()
+        self.addCleanup(pe.stop)
 
     def _fake_llm(self, calls):
         def fake(prompt, timeout=120):

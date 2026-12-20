@@ -1277,7 +1277,134 @@ def _self_improve_once():
         return {"action": "rejected", "id": rec["id"], "note": rec.get("note")}
     out = apply_personality_change(rec["id"])
     return {"action": out["status"], "id": out["id"]}
+# ---------------- otonom kod geliştirme (Faz D'nin kod kolu) ----------------
+# MACHINE kendini teşhis eder, küçük bir dosyaya yama önerir, kum havuzunda test
+# eder ve ölçüm bozulmazsa UYGULAR (bozulursa yedekten geri alır). Yalandan değil:
+# ancak testleri ve canlı ölçümü geçen yama kalıcı olur.
 
+_SKIP_IMPROVE_DIRS = {"data", "dist", "build", ".git", "tests", "__pycache__",
+                      ".tts", ".loop", "frontend", "k1", "node_modules"}
+_IMPROVE_MAX_FILE_CHARS = 12000
+_IMPROVE_MAX_CANDIDATES = 3
+
+def _code_self_diagnosis():
+    """Kendini teşhis: zayıf araçlar, düşen öngörüler, son öz-denetim, tekrarlayan hatalar."""
+    st = _mem_store()
+    parts = []
+    try:
+        weak = [b for b in st.beliefs_for("self", 30)
+                if b["key"].startswith("tool:") and float(b["confidence"]) < 0.55]
+        if weak:
+            parts.append("Zayıf araçlar: " + ", ".join(f"{b['key'][5:]}={b['confidence']:.2f}" for b in weak))
+    except Exception:
+        pass
+    try:
+        fp = st.failed_predictions(5)
+        if fp:
+            parts.append("Düşen öngörüler: " + "; ".join(
+                f"'{str(f['action'])[:60]}' beklenen:'{str(f['expected'])[:40]}'" for f in fp))
+    except Exception:
+        pass
+    try:
+        meta = [r for r in memory_recent(80) if r.get("source") == "metacognition"]
+        if meta:
+            parts.append("Son öz-denetim: " + str(meta[-1].get("text", ""))[:220])
+    except Exception:
+        pass
+    try:
+        errs = [r for r in memory_recent(80)
+                if r.get("source") in ("host-loop", "cognitive")
+                and any(w in str(r.get("text", "")).lower() for w in ("hata", "düş", "rc=1"))]
+        if errs:
+            parts.append("Tekrarlayan hatalar: " + "; ".join(str(r.get("text", ""))[:80] for r in errs[-3:]))
+    except Exception:
+        pass
+    return "\n".join(parts) or "(belirgin zayıflık raporlanmadı)"
+
+def _improvable_files():
+    """Küçük, güvenli aday dosyalar (LLM tam içeriğini görecek => yamalar tutabilir)."""
+    out = []
+    try:
+        for p in BASE.rglob("*"):
+            if not p.is_file() or p.suffix not in (".py", ".json", ".md"):
+                continue
+            rel = p.relative_to(BASE)
+            if any(part in _SKIP_IMPROVE_DIRS for part in rel.parts):
+                continue
+            try:
+                if p.stat().st_size > _IMPROVE_MAX_FILE_CHARS:
+                    continue
+                content = p.read_text(encoding="utf-8")
+            except Exception:
+                continue
+            out.append((str(rel).replace("\\", "/"), content))
+    except Exception:
+        return []
+    out.sort(key=lambda x: len(x[1]))
+    return out[:_IMPROVE_MAX_CANDIDATES]
+
+def _apply_patches(content, patches):
+    """old->new yamalarını sırayla uygular; biri dosyada birebir yoksa None döner."""
+    out = str(content)
+    for p in patches:
+        old = str(p.get("old") or "")
+        new = str(p.get("new") or "")
+        if not old or old not in out:
+            return None
+        out = out.replace(old, new, 1)
+    return out
+
+def _code_improve_once():
+    """Otonom kod geliştirme turu. Dönüş: eylem özeti sözlüğü."""
+    st = _mem_store()
+    diag = _code_self_diagnosis()
+    cands = _improvable_files()
+    if not cands:
+        return {"action": "none", "detail": "aday dosya yok"}
+    files_txt = "\n\n".join(f"=== {rel} ===\n{content}" for rel, content in cands)
+    prompt = (
+        "MACHINE, kendi kodunu küçük ve güvenli bir iyileştirmeyle geliştirebilirsin. "
+        "Yalancı değil gerçek: ancak testleri ve ölçümü geçen yama kalıcı olur.\n"
+        "Kendini teşhis:\n" + diag + "\n\n"
+        "İyileştirebileceğin küçük dosyalar (tam içerikleri aşağıda):\n" + files_txt + "\n\n"
+        "GÖREV: Bu teşhise dayanarak bu dosyalardan BİRİNE küçük bir iyileştirme yaması öner "
+        "(ör. belirsiz bir prompt'u netleştir, bir eşiği düzelt, küçük bir hatayı onar). "
+        "Yalnızca JSON döndür. İyileştirme gerekmiyorsa {\"none\": true}. Gerek varsa:\n"
+        "{\"target\": \"<dosya yolu>\", \"description\": \"<ne yapıyorsun, en az 15 karakter>\", "
+        "\"patches\": [{\"old\": \"<dosyadan BİREBİR kopyaladığın eski parça>\", \"new\": \"<yeni parça>\"}]}\n"
+        "Kurallar: 'old' dosyada birebir bulunmalı; .py dosyası geçerli Python kalmalı; en fazla 3 yama; küçük tut."
+    )
+    data = _llm_json(prompt)
+    if data.get("none") or not data.get("patches"):
+        return {"action": "none"}
+    target = str(data.get("target") or "")
+    desc = str(data.get("description") or "")[:200]
+    cand_map = dict(cands)
+    if target not in cand_map:
+        log_line(f"code-improve: hedef adaylarda değil ({target[:40]})")
+        return {"action": "rejected", "detail": "hedefadayalarda yok", "target": target}
+    new_content = _apply_patches(cand_map[target], data.get("patches") or [])
+    if new_content is None:
+        log_line(f"code-improve: yama eşleşmedi ({target[:40]})")
+        return {"action": "rejected", "detail": "yama eslesmedi", "target": target}
+    if new_content == cand_map[target]:
+        return {"action": "none", "detail": "yama değişime yol açmadı"}
+    rec = propose_code_change(target, new_content, desc)
+    if rec["status"] == "rejected":
+        return {"action": "rejected", "id": rec["id"], "note": rec.get("note")}
+    tested = test_code_change(rec["id"])
+    if not tested or tested.get("status") != "tested_ok":
+        log_line(f"code-improve: kum havuzu testi geçmedi ({target[:40]})")
+        return {"action": "tested_fail", "id": rec["id"], "target": target}
+    applied = apply_code_change(rec["id"])
+    if applied and applied.get("status") == "accepted":
+        memory_add("self", "self-improve",
+                   "Kod degisikligini olcumden gecirdim ve uyguladim: " + target + " — " + desc[:120], trust=0.95)
+        log_line(f"code-improve: KOD DEGISTIRILDI ve uygulandi ({target}) — bir sonraki yeniden başlatmada etkin")
+        return {"action": "accepted", "id": rec["id"], "target": target,
+                "note": "bir sonraki yeniden başlatmada etkin"}
+    return {"action": "rejected", "id": rec["id"], "target": target,
+            "note": (applied or {}).get("note", "ölçüm düştü, geri alındı")}
 # ---------------------------- ADB araci (telefona erisim) ----------------------------
 
 def _adb_run(args, timeout=60):
@@ -2049,6 +2176,10 @@ def _core_once(organs=()):
             _self_audit_once()
             if os.environ.get("THEMACHINE_SELF_IMPROVE", "1") != "0":
                 _self_improve_once()
+                try:
+                    _code_improve_once()  # otonom kod geliştirme (kum havuzu + ölçüm + rollback)
+                except Exception as e:
+                    log_line(f"core kod-gelistirme hata: {e}")
         except Exception as e:
             log_line(f"core ruya hata: {e}")
     return res
@@ -2874,6 +3005,11 @@ class NodeHandler(BaseHTTPRequestHandler):
             except Exception:
                 lim = 20
             self._json({"changes": _mem_store().list_changes(lim)})
+        elif self.path.startswith("/api/milestones"):
+            try:
+                self._json(_mem_store().milestone_snapshot())
+            except Exception as e:
+                self._json({"error": str(e)}, 500)
         elif self.path.startswith("/api/events"):
             with NODE_LOCK:
                 evs = list(NODE_STATE.get("events", []))

@@ -133,5 +133,67 @@ class TestCodeChangeSandbox(unittest.TestCase):
         self.assertEqual(rec["status"], "rejected")
 
 
+class TestCodeImproveRouting(unittest.TestCase):
+    """Otonom kod geliştirme yönlendirmesi: teşhis -> yama -> kum havuzu -> ölçüm -> uygula."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.base = Path(self._tmp.name) / "proj"
+        self.base.mkdir()
+        (self.base / "tuning.json").write_text('{"threshold": 5, "note": "esik"}', encoding="utf-8")
+        (self.base / "buyuk.py").write_text("X = 1\n" * 5000, encoding="utf-8")  # >12000 kar, elenmeli
+        for target, val in (("BASE", self.base), ("MEMORY_PATH", Path(self._tmp.name) / "memory.jsonl")):
+            p = mock.patch.object(node, target, val)
+            p.start()
+            self.addCleanup(p.stop)
+        pe = mock.patch.object(node, "embed_text", return_value=None)
+        pe.start()
+        self.addCleanup(pe.stop)
+
+    def test_apply_patches_match_and_nomatch(self):
+        self.assertEqual(node._apply_patches("aXb", [{"old": "X", "new": "Y"}]), "aYb")
+        self.assertIsNone(node._apply_patches("abc", [{"old": "Z", "new": "Q"}]))
+
+    def test_improvable_files_filters_large(self):
+        names = [rel for rel, _ in node._improvable_files()]
+        self.assertIn("tuning.json", names)
+        self.assertNotIn("buyuk.py", names)  # boyut filtresi
+
+    def test_self_diagnosis_returns_string(self):
+        self.assertIsInstance(node._code_self_diagnosis(), str)
+
+    def test_code_improve_none(self):
+        with mock.patch.object(node, "llm_generate", return_value='{"none": true}'):
+            out = node._code_improve_once()
+        self.assertEqual(out["action"], "none")
+
+    def test_code_improve_routes_to_apply(self):
+        proposal = json.dumps({
+            "target": "tuning.json",
+            "description": "esigi 7ye cikar",
+            "patches": [{"old": '"threshold": 5', "new": '"threshold": 7'}]
+        })
+        with mock.patch.object(node, "llm_generate", return_value=proposal), \
+                mock.patch.object(node, "test_code_change", return_value={"status": "tested_ok"}) as mt, \
+                mock.patch.object(node, "apply_code_change", return_value={"status": "accepted", "note": "ok"}) as ma:
+            out = node._code_improve_once()
+        self.assertEqual(out["action"], "accepted")
+        self.assertEqual(out["target"], "tuning.json")
+        mt.assert_called_once()  # kum havuzu adımı çağrıldı
+        ma.assert_called_once()  # ölçümlü uygulama adımı çağrıldı
+
+    def test_code_improve_rejects_unmatched_patch(self):
+        proposal = json.dumps({
+            "target": "tuning.json",
+            "description": "eslesmeyen yama denemesi",
+            "patches": [{"old": "BU DOSYADA OLMAYAN PARÇA", "new": "x"}]
+        })
+        with mock.patch.object(node, "llm_generate", return_value=proposal):
+            out = node._code_improve_once()
+        self.assertEqual(out["action"], "rejected")
+        self.assertEqual(out["detail"], "yama eslesmedi")
+
+
 if __name__ == "__main__":
     unittest.main()

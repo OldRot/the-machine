@@ -87,6 +87,21 @@ class TestMemoryStore(unittest.TestCase):
         finally:
             con.close()
 
+    def test_milestone_snapshot(self):
+        g = self.store.add_goal("tamamlanacak is", priority=5)
+        self.store.update_goal(g["id"], status="completed")
+        self.store.add_skill("beceri ornegi", [{"type": "note", "action": "x"}])
+        ch = self.store.add_change("personality", "personality.json", "neden", "{}")
+        self.store.set_change(ch["id"], "accepted")
+        p = self.store.add_prediction(None, "note", "a", "e", 0.8)
+        self.store.resolve_prediction(p, True, "ok")
+        snap = self.store.milestone_snapshot()
+        self.assertEqual(snap["goals_completed"]["count"], 1)
+        self.assertEqual(snap["skills"]["count"], 1)
+        self.assertEqual(snap["changes_accepted"]["count"], 1)
+        self.assertEqual(snap["predictions"]["fulfilled"], 1)
+        self.assertEqual(snap["skills"]["latest"]["name"], "beceri ornegi")
+
     def test_messages_persist(self):
         sid = self.store.start_session()
         self.store.add_message(sid, "user", "merhaba")

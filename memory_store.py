@@ -890,6 +890,45 @@ class MemoryStore:
         finally:
             con.close()
 
+    def failed_predictions(self, limit=6):
+        """Başarısız öngörüler (kendini teşhis için: hangi komut/yaklaşım düştü)."""
+        con = self._connect()
+        try:
+            rows = con.execute(
+                "SELECT action,expected,outcome FROM predictions WHERE status='failed' "
+                "ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            con.close()
+
+    def milestone_snapshot(self):
+        """Büyük ilerleme sinyalleri (nöbetçi bunu izler): beceri, tamamlanan hedef,
+        kabul edilen kendini-geliştirme, öngörü isabeti. Yalnızca okur."""
+        con = self._connect()
+        try:
+            def one(q):
+                r = con.execute(q).fetchone()
+                return dict(r) if r else {}
+            skills_count = con.execute("SELECT COUNT(*) FROM skills").fetchone()[0]
+            skills_active = con.execute("SELECT COUNT(*) FROM skills WHERE active=1").fetchone()[0]
+            latest_skill = one("SELECT name,successes,failures FROM skills ORDER BY id DESC LIMIT 1")
+            goals_completed = con.execute("SELECT COUNT(*) FROM goals WHERE status='completed'").fetchone()[0]
+            latest_goal = one("SELECT id,substr(text,1,120) text,updated_t FROM goals "
+                              "WHERE status='completed' ORDER BY id DESC LIMIT 1")
+            changes_accepted = con.execute("SELECT COUNT(*) FROM changes WHERE status='accepted'").fetchone()[0]
+            latest_change = one("SELECT id,kind,substr(description,1,120) description,decided_t FROM changes "
+                                "WHERE status='accepted' ORDER BY id DESC LIMIT 1")
+            pred_ok, pred_tot = con.execute(
+                "SELECT SUM(status='fulfilled'), COUNT(*) FROM predictions WHERE status<>'pending'").fetchone()
+            return {
+                "skills": {"count": skills_count, "active": skills_active, "latest": latest_skill},
+                "goals_completed": {"count": goals_completed, "latest": latest_goal},
+                "changes_accepted": {"count": changes_accepted, "latest": latest_change},
+                "predictions": {"fulfilled": pred_ok or 0, "total": pred_tot or 0},
+            }
+        finally:
+            con.close()
+
     def set_session_summary(self, session_id, summary):
         if session_id is None or not summary:
             return

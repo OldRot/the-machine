@@ -16,6 +16,8 @@ class LivingBase(unittest.TestCase):
         pe = mock.patch.object(node, "embed_text", return_value=None)
         pe.start()
         self.addCleanup(pe.stop)
+        node._reset_goal_budget()
+        self.addCleanup(node._reset_goal_budget)
 
     def _step_llm(self, seq):
         it = iter(seq)
@@ -114,6 +116,64 @@ class TestLivingCore(LivingBase):
         ws = node._workspace_prompt()
         self.assertIn("Sürücü basınçların", ws)
         self.assertIn("Öngörü isabetin", ws)
+
+
+class TestGoalBudget(LivingBase):
+    """Hedef patlaması engeli: bütçe + desen-dedup + aktif üst-sınır."""
+
+    def setUp(self):
+        super().setUp()
+        # ayrıştırmayı nötrle: alt hedef üretmesin, sadece üst hedef sayılsın
+        p = mock.patch.object(node, "llm_generate", return_value='{"subgoals": []}')
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_signature_normalizes_ip_port(self):
+        a = node._goal_signature("medium: NEW LISTENER 169.254.249.9:65151/DGRAM")
+        b = node._goal_signature("medium: NEW LISTENER 10.55.217.165:65152/DGRAM")
+        self.assertEqual(a, b)  # IP ve port farkı imzayı bozmaz -> aynı desen
+
+    def test_dedup_same_pattern(self):
+        st = node._mem_store()
+        g1 = node._spawn_goal_from_finding("medium: NEW LISTENER 169.254.249.9:65151/DGRAM")
+        self.assertIsNotNone(g1)
+        g2 = node._spawn_goal_from_finding("medium: NEW LISTENER 10.55.217.165:65152/DGRAM")
+        self.assertIsNone(g2)  # aynı desen -> ikinci hedef üretilmez
+        self.assertEqual(len(st.active_goals(50)), 1)
+
+    # ayrık jetonlar: her bulgu farklı imzaya düşsün ki dedup değil bütçe/sınır test edilsin
+    _DISTINCT = ["kirmizi gezegen", "mavi okyanus", "yesil orman", "sari cul", "mor bulut",
+                 "beyaz kar", "siyah gece", "turuncu gunes", "gumi ay", "bronZ heykel"]
+
+    def test_budget_limits_spawns_per_window(self):
+        st = node._mem_store()
+        made = [node._spawn_goal_from_finding(f"{w} hakkinda derin inceleme") for w in self._DISTINCT]
+        spawned = [g for g in made if g]
+        self.assertLessEqual(len(spawned), node.GOAL_BUDGET_PER_WINDOW)  # bütçe aşımına izin vermez
+        self.assertEqual(len(spawned), node.GOAL_BUDGET_PER_WINDOW)      # tam bütçe kullanıldı
+        self.assertEqual(len(st.active_goals(50)), len(spawned))
+
+    def test_active_cap_blocks_spawns(self):
+        st = node._mem_store()
+        node._reset_goal_budget()
+        bak_budget, bak_cap = node.GOAL_BUDGET_PER_WINDOW, node.MAX_ACTIVE_GOALS
+        try:
+            node.GOAL_BUDGET_PER_WINDOW = 1000  # bütçeyi devre dışı bırak, yalnızca üst sınırı test et
+            node.MAX_ACTIVE_GOALS = 3
+            for w in self._DISTINCT:
+                node._spawn_goal_from_finding(f"{w} hakkinda derin inceleme")
+            self.assertLessEqual(len(st.active_goals(50)), 3)  # üst sınır kesin
+        finally:
+            node.GOAL_BUDGET_PER_WINDOW, node.MAX_ACTIVE_GOALS = bak_budget, bak_cap
+            node._reset_goal_budget()
+
+    def test_reset_budget_allows_new_window(self):
+        st = node._mem_store()
+        for w in self._DISTINCT[:node.GOAL_BUDGET_PER_WINDOW]:  # ayrı bulgularla bütçeyi doldur
+            node._spawn_goal_from_finding(f"{w} hakkinda inceleme")
+        self.assertIsNone(node._spawn_goal_from_finding("kirmizi bati gunesi inceleme"))  # bütçe doldu
+        node._reset_goal_budget()
+        self.assertIsNotNone(node._spawn_goal_from_finding("mavi kuzey isigi inceleme"))  # yeni pencere
 
 
 if __name__ == "__main__":

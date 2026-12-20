@@ -31,6 +31,8 @@ class TestCognitiveCycle(unittest.TestCase):
         pe = mock.patch.object(node, "embed_text", return_value=None)
         pe.start()
         self.addCleanup(pe.stop)
+        node._reset_goal_budget()
+        self.addCleanup(node._reset_goal_budget)
 
     def test_step_updates_goal_and_memory(self):
         st = node._mem_store()

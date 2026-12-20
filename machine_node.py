@@ -1659,28 +1659,69 @@ def _workspace_prompt():
     body = (head + ("\n".join(extra) + "\n" if extra else ""))
     return body if (goals or extra) else ""
 
+# Hedef üretim bütçesi + desen-dedup + aktif üst-sınır (hedef patlaması engeli).
+_GOAL_SPAWN_TS = []  # son hedef üretim anları (pencere bütçesi)
+MAX_ACTIVE_GOALS = int(os.environ.get("THEMACHINE_MAX_GOALS", "12"))
+GOAL_BUDGET_PER_WINDOW = int(os.environ.get("THEMACHINE_GOAL_BUDGET", "4"))
+GOAL_WINDOW_S = float(os.environ.get("THEMACHINE_GOAL_WINDOW_S", "300"))
+
+def _reset_goal_budget():
+    """Testler/arşiv için bütçe sayacını sıfırlar."""
+    _GOAL_SPAWN_TS.clear()
+
+def _goal_signature(text):
+    """Desen imzası: IP/port/rakam/hex at, türü koru. Aynı desen = tek hedef."""
+    import re as _re
+    s = str(text or "").lower()
+    s = _re.sub(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", "<ip>", s)      # IPv4
+    s = _re.sub(r"\b(?:[0-9a-f]{2,}:){2,}[0-9a-f]{2,}\b", "<mac>", s)  # MAC
+    s = _re.sub(r":\d{2,5}\b", ":<port>", s)                    # :port
+    s = _re.sub(r"\b[0-9a-f]{6,}\b", "<hex>", s)                # uzun hex
+    s = _re.sub(r"\b\d+\b", "<n>", s)                           # kalan rakamlar
+    s = _re.sub(r"[^a-zçğıöşü<>_ ]", "", s)
+    return " ".join(s.split())[:60]
+
 def _spawn_goal_from_finding(finding):
-    """Önemli bulgu aktif hedefe dönüşür (benzeri yoksa)."""
+    """Önemli bulgu aktif hedefe dönüşür; bütçe + desen-dedup + üst-sınır ile (çöp hedef engeli).
+
+    Dönüş: yeni hedef sözlüğü veya None (bütçe/dedup/sınır nedeniyle üretilmedi).
+    """
     st = _mem_store()
-    key = str(finding)[:40].lower()
-    for g in st.active_goals(10):
-        if key in g["text"].lower():
-            return None
+    now = time.time()
+    _GOAL_SPAWN_TS[:] = [t for t in _GOAL_SPAWN_TS if now - t < GOAL_WINDOW_S]
+    if len(_GOAL_SPAWN_TS) >= GOAL_BUDGET_PER_WINDOW:
+        return None  # pencere bütçesi doldu
+    act = st.active_goals(MAX_ACTIVE_GOALS + 5)
+    if len(act) >= MAX_ACTIVE_GOALS:
+        return None  # aktif hedef dolu: yeniyi değil mevcutları bitir
+    sig = _goal_signature(finding)
+    for g in act:
+        gs = _goal_signature(g["text"])
+        if sig and gs and len(sig) > 8 and (sig in gs or gs in sig):
+            return None  # aynı desen zaten aktif
     g = st.add_goal(str(finding)[:240], drive="curiosity", priority=6.0)
+    _GOAL_SPAWN_TS.append(now)
     _decompose_goal(g)
     return g
 
 def _decompose_goal(goal, depth=0):
-    """Hedefi en fazla 3 alt hedefe böler; çocukları da bir seviye daha böler (Faz J)."""
+    """Hedefi en fazla 3 alt hedefe böler; çocukları bir seviye daha böler (Faz J).
+
+    Aktif hedef üst-sınırına saygılı: sınıra taşarsa ayrıştırmayı durdurur.
+    """
     try:
         st = _mem_store()
         if st.children(goal["id"]):
             return []
+        if len(st.active_goals(MAX_ACTIVE_GOALS + 5)) >= MAX_ACTIVE_GOALS:
+            return []  # dolu: ayrıştırma yeni çöp hedef üretmesin
         data = _llm_json(
             "Hedef: " + goal["text"] + "\nBunu en fazla 3 yapılabilir alt hedefe böl. "
             "Yalnızca JSON: {\"subgoals\": [\"<alt hedef 1>\", \"<alt hedef 2>\"]} veya {\"subgoals\": []}")
         made = []
         for sg in (data.get("subgoals") or [])[:3]:
+            if len(st.active_goals(MAX_ACTIVE_GOALS + 5)) >= MAX_ACTIVE_GOALS:
+                break
             t = str(sg.get("text") if isinstance(sg, dict) else sg or "").strip()
             if t:
                 made.append(st.add_goal(t[:240], drive=goal.get("drive") or "curiosity",

@@ -45,6 +45,40 @@ class TestHostRun(unittest.TestCase):
             self.assertEqual(rec["cmd"], "echo merhaba-ajan")
 
 
+class TestAgentHostMarker(unittest.TestCase):
+    """rc != 0 -> '[nesnel-hata rc=N]' mührü: yargıç hata çıktısına puan veremesin."""
+
+    def test_failure_gets_marker(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / ".agent_cmds.jsonl"
+            with mock.patch.object(node, "AGENT_CMD_LOG", log), \
+                    mock.patch.object(node, "_host_run", return_value=(1, "boom")), \
+                    mock.patch.object(node, "embed_text", return_value=None):
+                out = node._agent_host("bogus-komut")
+        self.assertTrue(out.startswith("[nesnel-hata rc=1]"))
+        self.assertIn("boom", out)
+        self.assertTrue(node._objective_failure(out))
+
+    def test_success_no_marker(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / ".agent_cmds.jsonl"
+            with mock.patch.object(node, "AGENT_CMD_LOG", log), \
+                    mock.patch.object(node, "_host_run", return_value=(0, "iyi cikti")), \
+                    mock.patch.object(node, "embed_text", return_value=None):
+                out = node._agent_host("iyi-komut")
+        self.assertEqual(out, "iyi cikti")
+        self.assertFalse(node._objective_failure(out))
+
+    def test_failure_with_empty_output_still_marked(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / ".agent_cmds.jsonl"
+            with mock.patch.object(node, "AGENT_CMD_LOG", log), \
+                    mock.patch.object(node, "_host_run", return_value=(1, "")), \
+                    mock.patch.object(node, "embed_text", return_value=None):
+                out = node._agent_host("sessiz-dusen-komut")
+        self.assertTrue(out.startswith("[nesnel-hata rc=1]"))
+
+
 class TestNormalizePs(unittest.TestCase):
     """Cift powershell sarmalayici soucusu: $_ ve $? bozulmadan calismali (koken neden duzeltmesi)."""
 

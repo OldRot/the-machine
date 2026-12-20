@@ -173,6 +173,21 @@ class TestStallCooldown(unittest.TestCase):
         self.assertFalse(node._objective_failure(""))
         self.assertFalse(node._objective_failure(None))
 
+    def test_rc_failure_blocks_fake_completion(self):
+        # 'was not loaded' metni işaret listesinde YOK; ama rc mührü yakalar (genel koruma)
+        st = node._mem_store()
+        g = st.add_goal("import-modul hata hedefi", priority=8)
+        cand = '{"action_type": "host_cmd", "action": "Import-Module Exchange", "expected": "x"}'
+        judge = '{"summary": "modul yuklendi", "progress_delta": 50, "done": true}'
+        with mock.patch.object(node, "llm_generate", side_effect=[cand, judge]), \
+                mock.patch.object(node, "_host_run",
+                                  return_value=(1, "The specified module 'Exchange' was not loaded")):
+            node._cognitive_once()
+        after = st.get_goal(g["id"])
+        self.assertEqual(after["progress"], 0)              # sahte +50 kırpıldı
+        self.assertNotEqual(after["status"], "completed")   # sahte tamamlanma engellendi
+        self.assertEqual(after["stalls"], 1)
+
     def test_failed_command_progress_clamped_and_not_done(self):
         st = node._mem_store()
         g = st.add_goal("halusine cmdlet hedefi", priority=8)

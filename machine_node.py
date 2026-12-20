@@ -1802,6 +1802,8 @@ def _agent_host(cmd):
     INITIATIVES.append({"t": rec["t"], "text": "KOMUT: " + c[:60] + " -> " + (out or "")[:40],
                         "important": False})
     del INITIATIVES[:-10]
+    if rc != 0:  # nesnel basarisizlik mührü: yargıç modeli hata çığıtısına puan veremesin
+        return ("[nesnel-hata rc=" + str(rc) + "] " + (out or ""))[:4200]
     return out or ""
 
 def _agent_adb(cmd, devs):
@@ -1830,6 +1832,8 @@ def _agent_adb(cmd, devs):
     INITIATIVES.append({"t": rec2["t"], "text": "ADB: " + c[:60] + " -> " + (out or "")[:40],
                         "important": False})
     del INITIATIVES[:-10]
+    if rc != 0:  # nesnel basarisizlik mührü (host ile aynı desen)
+        return ("[nesnel-hata rc=" + str(rc) + "] " + (out or ""))[:4200]
     return out or ""
 
 # ---------------- bilişsel döngü: hedefler + çalışma alanı (Faz E) ----------------
@@ -2046,7 +2050,7 @@ def _execute_agent_action(action_type, action, depth=0):
         for step in sk.get("steps") or []:
             o = _execute_agent_action(str(step.get("type") or ""), str(step.get("action") or ""), depth=1)
             outs.append(o or "")
-            ok = ok and bool(o)
+            ok = ok and bool(o) and not _objective_failure(o)  # nesnel hata = beceri adımı başarısız
         _mem_store().skill_use(sk["id"], ok)
         return "\n".join(x for x in outs if x)[:2000]
     if action_type == "note":
@@ -2103,6 +2107,7 @@ def _log_cooldown(goal):
 # Zayıf yargıç modeli başarısız komuta puan verebiliyor ("cmdlet tanınmıyor" -> +%50).
 # Kesin başarısızlık işaretleri varsa delta kırpılır, done engellenir: hayal ilerlemesi sayılmaz.
 _FAIL_MARKERS = (
+    "[nesnel-hata rc=",                            # _agent_host/_agent_adb nesnel mührü (rc != 0)
     "is not recognized as the name of a cmdlet",   # PowerShell: olmayan cmdlet
     "not recognized as an internal or external command",  # cmd.exe
     "traceback (most recent call last)",           # Python çökmesi

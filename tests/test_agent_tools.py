@@ -1,0 +1,96 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import machine_node as node
+
+
+class TestParseHelpers(unittest.TestCase):
+    def test_html_to_text(self):
+        h = "<html><head><style>x{}</style><script>y()</script></head><body><p>Merhaba   <b>dünya</b></p></body></html>"
+        self.assertEqual(node._html_to_text(h), "Merhaba dünya")
+
+    def test_parse_bing(self):
+        h = ('<li class="b_algo"><h2><a href="https://example.com/x">Bing Başlık</a></h2>'
+             '<p>bing özeti burada</p></li>')
+        out = node._parse_bing(h)
+        self.assertEqual(out[0]["url"], "https://example.com/x")
+        self.assertEqual(out[0]["title"], "Bing Başlık")
+        self.assertIn("özeti", out[0]["snippet"])
+
+    def test_parse_ddg(self):
+        h = ('<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fa">'
+             'Örnek Başlık</a> <a class="result__snippet" href="#">ilk özet burada</a>'
+             '<a class="result__a" href="https://example.org/b">İkinci</a>')
+        out = node._parse_ddg(h)
+        self.assertEqual(out[0]["url"], "https://example.com/a")
+        self.assertEqual(out[0]["title"], "Örnek Başlık")
+        self.assertIn("özet", out[0]["snippet"])
+        self.assertEqual(out[1]["url"], "https://example.org/b")
+
+
+class TestHostRun(unittest.TestCase):
+    def test_echo_and_audit(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / ".agent_cmds.jsonl"
+            with mock.patch.object(node, "AGENT_CMD_LOG", log):
+                rc, out = node._host_run("echo merhaba-ajan")
+            self.assertEqual(rc, 0)
+            self.assertIn("merhaba-ajan", out)
+            rec = json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
+            self.assertEqual(rec["cmd"], "echo merhaba-ajan")
+
+
+class TestCuriosityTools(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        for target, val in (("MEMORY_PATH", Path(self._tmp.name) / "memory.jsonl"),):
+            p = mock.patch.object(node, target, val)
+            p.start()
+            self.addCleanup(p.stop)
+        pe = mock.patch.object(node, "embed_text", return_value=None)
+        pe.start()
+        self.addCleanup(pe.stop)
+        self._old_events = node.NODE_STATE.get("events")
+        node.NODE_STATE["events"] = [{"severity": "high", "title": "yeni dinleyici portu acildi"}]
+        self.addCleanup(lambda: node.NODE_STATE.__setitem__("events", self._old_events))
+
+    def _run_once(self, payload):
+        with mock.patch.object(node, "_adb_devices", return_value=([], "")), \
+                mock.patch.object(node, "_adb_clone_once", return_value=(False, "")), \
+                mock.patch.object(node, "_adb_exchange_once", return_value=(False, "")), \
+                mock.patch.object(node, "llm_generate", return_value=json.dumps(payload)):
+            node._curiosity_once()
+
+    def test_agent_researches_and_runs_cmd(self):
+        payload = {"finding": "yeni port arastirilmali", "important": False, "adb_cmd": None,
+                   "web_search": "acik port tespiti",
+                   "web_url": "https://example.com/portlar",
+                   "host_cmd": "netstat -ano | Select-String 49705"}
+        with mock.patch.object(node, "_web_search", return_value=[
+                {"title": "Port rehberi", "url": "https://example.com/p", "snippet": "ozet"}]) as ms, \
+                mock.patch.object(node, "_web_fetch", return_value="sayfa icerigi burada") as mf, \
+                mock.patch.object(node, "_host_run", return_value=(0, "TCP 0.0.0.0:49705 LISTENING")) as mh:
+            self._run_once(payload)
+        ms.assert_called_once()
+        mf.assert_called_once()
+        mh.assert_called_once()
+        texts = [r["text"] for r in node.memory_recent(20)]
+        joined = "\n".join(texts)
+        self.assertIn("Port rehberi", joined)
+        self.assertIn("sayfa icerigi burada", joined)
+        self.assertIn("Host komutu calistirdim", joined)
+
+    def test_env_off_skips_host_cmd(self):
+        payload = {"finding": "bulgu", "important": False, "adb_cmd": None, "host_cmd": "echo x"}
+        with mock.patch.dict("os.environ", {"THEMACHINE_AGENT_CMDS": "0"}), \
+                mock.patch.object(node, "_host_run") as mh:
+            self._run_once(payload)
+        mh.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

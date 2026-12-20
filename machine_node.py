@@ -61,8 +61,9 @@ except Exception:
 BASE = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
 # Persistent data: survives PyInstaller --clean rebuilds when frozen.
 _DATA_DEFAULT = BASE / "data"
-_DATA_PERSIST = Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'TheMachine' / 'data'
-if getattr(sys, 'frozen', False):
+_DATA_ENV = os.environ.get('THEMACHINE_DATA_DIR')  # servis (SYSTEM) dogru veri yolunu buradan alir
+_DATA_PERSIST = Path(_DATA_ENV) if _DATA_ENV else Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'TheMachine' / 'data'
+if getattr(sys, 'frozen', False) or _DATA_ENV:
     DATA = _DATA_PERSIST
     # one-time migration from old in-dist data
     try:
@@ -1415,6 +1416,113 @@ def _adb_exchange_once():
         _adb_audit("exchange-error", str(e))
         return False, str(e)
 
+AGENT_CMD_LOG = DATA / ".agent_cmds.jsonl"
+
+def _html_to_text(h):
+    import html as _html
+    h = re.sub(r"(?is)<(script|style).*?</\1>", " ", str(h or ""))
+    h = re.sub(r"(?s)<[^>]+>", " ", h)
+    return re.sub(r"\s+", " ", _html.unescape(h)).strip()
+
+def _web_fetch(url, timeout=20):
+    """URL metnini cekip duz metne cevirir (en fazla 20000 kar)."""
+    u = str(url or "").strip()
+    if not u.lower().startswith(("http://", "https://")):
+        return ""
+    req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0 (THE MACHINE local agent)"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        raw = r.read(2_000_000).decode("utf-8", errors="ignore")
+    return _html_to_text(raw)[:20000]
+
+def _parse_ddg(h):
+    """DuckDuckGo HTML sonucundan (title,url,snippet) listesi ayiklar."""
+    import html as _html
+    from urllib.parse import parse_qs, unquote, urlsplit
+    out = []
+    for m in re.finditer(r'class="result__a" href="([^"]+)"[^>]*>(.*?)</a>', h or "", re.S):
+        href = _html.unescape(m.group(1))
+        qs = parse_qs(urlsplit(href).query)
+        if qs.get("uddg"):
+            href = unquote(qs["uddg"][0])
+        title = _html_to_text(m.group(2))[:160]
+        tail = (h or "")[m.end():m.end() + 3000]
+        sm = re.search(r'class="result__snippet"[^>]*>(.*?)</a>', tail, re.S)
+        snippet = _html_to_text(sm.group(1))[:300] if sm else ""
+        if title and href.startswith("http"):
+            out.append({"title": title, "url": href, "snippet": snippet})
+        if len(out) >= 5:
+            break
+    return out
+
+def _html_unescape(s):
+    import html as _html
+    return _html.unescape(str(s or ""))
+
+def _parse_bing(h):
+    out = []
+    for m in re.finditer(r'<li class="b_algo".*?</li>', h or "", re.S):
+        seg = m.group(0)
+        tm = re.search(r"<h2[^>]*>\s*<a[^>]+href=\"([^\"]+)\"[^>]*>(.*?)</a>", seg, re.S)
+        if not tm:
+            continue
+        sm = re.search(r"<p[^>]*>(.*?)</p>", seg, re.S)
+        href = _html_unescape(tm.group(1))
+        try:  # Bing yonlendirmesi: u=a1<base64url(gercek url)>
+            from urllib.parse import parse_qs, unquote, urlsplit as _us
+            import base64 as _b64
+            u = (parse_qs(unquote(_us(href).query)).get("u") or [""])[0]
+            if u.startswith("a1"):
+                enc = u[2:]
+                enc += "=" * (-len(enc) % 4)
+                href = _b64.urlsafe_b64decode(enc).decode("utf-8", errors="ignore") or href
+        except Exception:
+            pass
+        out.append({"title": _html_to_text(tm.group(2))[:160],
+                    "url": href,
+                    "snippet": _html_to_text(sm.group(1))[:300] if sm else ""})
+        if len(out) >= 5:
+            break
+    return [r for r in out if r["url"].startswith("http")]
+
+def _web_search(query, timeout=20):
+    """Anahtar kelime aramasi (Bing HTML; olmazsa DDG); hata -> []."""
+    from urllib.parse import quote_plus
+    q = quote_plus(str(query or "")[:120])
+    ua = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (THE MACHINE local agent)"}
+    try:
+        req = urllib.request.Request("https://www.bing.com/search?q=" + q, headers=ua)
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read(1_000_000).decode("utf-8", errors="ignore")
+        res = _parse_bing(raw)
+        if res:
+            return res
+    except Exception:
+        pass
+    req = urllib.request.Request("https://html.duckduckgo.com/html/?q=" + q, headers=ua)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        raw = r.read(1_000_000).decode("utf-8", errors="ignore")
+    return _parse_ddg(raw)
+
+def _host_run(cmd, timeout=120):
+    """Ajansin kendi sectigi PowerShell komutunu calistirir; (rc, cikti) + denetim kaydi."""
+    c = str(cmd or "").strip()
+    if not c:
+        return -1, ""
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", c],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=timeout, cwd=str(BASE))
+        rc, out = r.returncode, ((r.stdout or "") + (r.stderr or "")).strip()
+    except Exception as e:
+        rc, out = -1, str(e)
+    try:
+        AGENT_CMD_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with AGENT_CMD_LOG.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"t": ts(), "cmd": c[:500], "rc": rc}, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+    return rc, out[:4000]
+
 def _curiosity_once():
     """Merak turu: son olaylara bak, gerekirse araştır, hafızaya yaz, bildir."""
     try:
@@ -1442,8 +1550,12 @@ def _curiosity_once():
             + dev_info +
             "Bu olaylarda dikkat çekici, araştırılmaya değer bir şey var mı? "
             "Varsa tek kısa hipotez ve yapılacak araştırmayı söyle. "
+            "İstersen kendin de araştırabilirsin: 'web_search' alanına arama sorgusu (internet), "
+            "'web_url' alanına çekmek istediğin sayfanın adresi, 'host_cmd' alanına bu bilgisayarda "
+            "çalıştırmak istediğin tek PowerShell komutu yazabilirsin (hepsi opsiyonel; gerek yoksa null). "
             'Yalnızca JSON döndür: {"finding": "<kısa bulgu veya null>", "important": true/false, '
-            '"adb_cmd": "<adb alt komutu veya null>"}'
+            '"adb_cmd": "<adb alt komutu veya null>", "web_search": "<sorgu veya null>", '
+            '"web_url": "<url veya null>", "host_cmd": "<powershell komutu veya null>"}'
         )
         raw = llm_generate(prompt, timeout=120)
         m = re.search(r"\{.*\}", raw or "", re.S)
@@ -1458,6 +1570,38 @@ def _curiosity_once():
         INITIATIVES.append(item)
         del INITIATIVES[:-10]
         log_line(f"curiosity: {finding[:160]}")
+        # Ajanin kendi inisiyatifiyle web arastirmasi (bulgular dusuk guvenle karantinada).
+        if os.environ.get("THEMACHINE_WEB", "1") != "0":
+            wq = str(data.get("web_search") or "").strip()
+            if wq:
+                try:
+                    results = _web_search(wq)
+                    if results:
+                        lines = "; ".join(f"{r['title']} <{r['url']}> {r['snippet']}" for r in results)
+                        memory_add("world", "web-search",
+                                   f"Arama [{wq[:80]}]: " + lines[:900], trust=0.3)
+                except Exception as e:
+                    log_line(f"agent web arama hata: {e}")
+            wu = str(data.get("web_url") or "").strip()
+            if wu:
+                try:
+                    text = _web_fetch(wu)
+                    if text:
+                        memory_add("world", "web-fetch", f"{wu[:200]} -> " + text[:800], trust=0.3)
+                except Exception as e:
+                    log_line(f"agent web cekme hata: {e}")
+        # Ajanin kendi sectigi host komutu (denetim kayitli).
+        hc = str(data.get("host_cmd") or "").strip()
+        if hc and os.environ.get("THEMACHINE_AGENT_CMDS", "1") != "0":
+            try:
+                rc, out = _host_run(hc, timeout=120)
+                rec3 = memory_add("self", "host-loop",
+                                  f"Host komutu calistirdim: {hc[:200]} -> rc={rc} {out[:300]}", trust=0.7)
+                INITIATIVES.append({"t": rec3["t"], "text": "KOMUT: " + hc[:60] + " -> " + (out or "")[:40],
+                                    "important": False})
+                del INITIATIVES[:-10]
+            except Exception as e:
+                log_line(f"agent host komutu hata: {e}")
         # Ajanin kendi secimiyle ADB komutu calistirmasi (tek komut, denetimli).
         adb_cmd = str(data.get("adb_cmd") or "").strip()
         if adb_cmd:

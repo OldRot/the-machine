@@ -86,6 +86,10 @@ def start_api(mn):
         srv = mn.ThreadingHTTPServer(("127.0.0.1", API_PORT), mn.NodeHandler)
     except OSError as exc:
         fatal(f"MACHINE NODE API :{API_PORT} baslatilamadi: {exc}")
+    try:
+        mn._restore_chat_history()
+    except Exception:
+        pass
     threading.Thread(target=mn._node_worker, args=(4,), daemon=True).start()
     threading.Thread(target=mn._etw_worker, daemon=True).start()
     threading.Thread(target=mn._k1_worker, daemon=True).start()
@@ -96,11 +100,143 @@ def start_api(mn):
         _cs = 600
     if _cs > 0:
         threading.Thread(target=mn._curiosity_worker, args=(_cs,), daemon=True).start()
+    try:
+        _ds = int(_os.environ.get("THEMACHINE_DREAM_S", "900"))
+    except Exception:
+        _ds = 900
+    if _ds > 0:
+        threading.Thread(target=mn._dream_worker, args=(_ds,), daemon=True).start()
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv
 
 
+def service_action(argv):
+    """Komut satırından mod seçimi (test edilebilir yönlendirme)."""
+    args = [str(a) for a in (argv or [])]
+    if "--install-service" in args:
+        return "install"
+    if "--uninstall-service" in args:
+        return "uninstall"
+    if "--service" in args:
+        return "service"
+    return "gui"
+
+
+def serve_headless(mn, stop_event=None):
+    """Oturumsuz çalışma: penceresiz API + workers; stop_event gelince kapanır."""
+    srv = start_api(mn)
+    try:
+        mn.log_line(f"service modu basladi pid={__import__('os').getpid()} api={'mevcut dugum' if srv is None else 'yeni'}")
+    except Exception:
+        pass
+    ev = stop_event or threading.Event()
+    ev.wait()
+    if srv is not None:
+        try:
+            srv.shutdown()
+        except Exception:
+            pass
+
+
+try:
+    import servicemanager as _sm
+    import win32event as _we
+    import win32service as _ws
+    import win32serviceutil as _wsu
+
+    class TheMachineSvc(_wsu.ServiceFramework):
+        _svc_name_ = "TheMachine"
+        _svc_display_name_ = "THE MACHINE"
+        _svc_description_ = "THE MACHINE yerel zeka dugumu (API + telemetri + hafiza, oturumsuz calisir)"
+
+        def __init__(self, args):
+            super().__init__(args)
+            self._stop_evt = threading.Event()
+            self._hwait = _we.CreateEvent(None, 0, 0, None)
+
+        def SvcStop(self):
+            self.ReportServiceStatus(_ws.SERVICE_STOP_PENDING)
+            self._stop_evt.set()
+            _we.SetEvent(self._hwait)
+
+        def SvcDoRun(self):
+            _sm.LogMsg(_sm.EVENTLOG_INFORMATION_TYPE, 0xF000,
+                       "THE MACHINE servisi basliyor (headless).")
+            serve_headless(load_node(), stop_event=self._stop_evt)
+            _sm.LogMsg(_sm.EVENTLOG_INFORMATION_TYPE, 0xF001,
+                       "THE MACHINE servisi durdu.")
+
+    HAS_PYWIN32 = True
+except Exception:
+    HAS_PYWIN32 = False
+    TheMachineSvc = None
+
+
+def _service_binpath():
+    if getattr(sys, "frozen", False):
+        return f'"{sys.executable}" --service'
+    return f'"{sys.executable}" "{HERE / "machine_app.py"}" --service'
+
+
+def _set_service_env(data_dir, pythonpath=None):
+    """Servis surecine ortam degiskenleri kayit defteri uzerinden verilir.
+
+    PYTHONPATH: pythonservice.exe (host) machine_app modulunu buradan bulur.
+    """
+    try:
+        import winreg
+        lines = [f"THEMACHINE_DATA_DIR={data_dir}"]
+        if pythonpath:
+            lines.append(f"PYTHONPATH={pythonpath}")
+        key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                             r"SYSTEM\CurrentControlSet\Services\TheMachine", 0,
+                             winreg.KEY_SET_VALUE)
+        winreg.SetValueEx(key, "Environment", 0, winreg.REG_MULTI_SZ, lines)
+        winreg.CloseKey(key)
+        return True
+    except Exception:
+        return False
+
+
+def install_service():
+    if not HAS_PYWIN32:
+        fatal("pywin32 yok - servis kurulamaz (pip install pywin32).")
+    import os
+    data_dir = str(Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "TheMachine" / "data")
+    _wsu.InstallService("machine_app.TheMachineSvc", "TheMachine", "THE MACHINE",
+                       startType=_ws.SERVICE_AUTO_START,
+                       description=TheMachineSvc._svc_description_)
+    _set_service_env(data_dir, None if getattr(sys, "frozen", False) else str(HERE))
+    print(f"Servis kuruldu (otomatik baslangic). THEMACHINE_DATA_DIR={data_dir}")
+
+
+def uninstall_service():
+    if not HAS_PYWIN32:
+        fatal("pywin32 yok - servis kaldirilamaz.")
+    try:
+        _wsu.StopService("TheMachine")
+    except Exception:
+        pass
+    _wsu.RemoveService("TheMachine")
+    print("Servis kaldirildi.")
+
+
 def main():
+    action = service_action(sys.argv[1:])
+    if action == "install":
+        install_service()
+        return
+    if action == "uninstall":
+        uninstall_service()
+        return
+    if action == "service":
+        if HAS_PYWIN32:
+            _sm.PrepareToHostSingle(TheMachineSvc)
+            _sm.Initialize()
+            _sm.StartServiceCtrlDispatcher()
+        else:  # duz surec olarak (zamanlanmis gorev vb. ile de calisir)
+            serve_headless(load_node())
+        return
     mn = load_node()
     start_api(mn)
 

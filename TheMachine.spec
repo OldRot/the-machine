@@ -2,7 +2,7 @@
 
 datas = [('frontend', 'frontend'), ('personality.seed.json', '.'), ('docs/turkce-sozluk.md', 'docs')]
 binaries = []
-hiddenimports = []
+hiddenimports = ['win32serviceutil', 'servicemanager', 'win32service', 'win32event']
 
 # Ana Python ortamındaki ML/medya yığını uygulamaya dahil değil; PyInstaller'ın
 # zincirleme toplamasını engelle (exe boyutu esas buradan şişiyordu).

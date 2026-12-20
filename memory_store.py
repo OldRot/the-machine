@@ -44,6 +44,11 @@ CREATE TABLE IF NOT EXISTS messages(
 CREATE TABLE IF NOT EXISTS memory_entities(
   memory_id INTEGER NOT NULL, entity_id INTEGER NOT NULL,
   PRIMARY KEY(memory_id, entity_id));
+CREATE TABLE IF NOT EXISTS changes(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, t TEXT NOT NULL, kind TEXT NOT NULL,
+  target TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '',
+  payload TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'proposed',
+  metric_before TEXT, metric_after TEXT, note TEXT, decided_t TEXT);
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
   text, kind, source, content='memories', content_rowid='id');
 CREATE TRIGGER IF NOT EXISTS mem_ai AFTER INSERT ON memories BEGIN
@@ -518,6 +523,62 @@ class MemoryStore:
                 con.execute("INSERT INTO meta(k,v) VALUES('summarized_msg_id',?) "
                             "ON CONFLICT(k) DO UPDATE SET v=excluded.v", (str(int(upto_id)),))
                 con.commit()
+            finally:
+                con.close()
+
+    # ---------------- kendini geliştirme kayıtları (Faz D) ----------------
+    _CH_KEYS = ("id", "t", "kind", "target", "description", "payload", "status",
+                "metric_before", "metric_after", "note", "decided_t")
+
+    def add_change(self, kind, target, description, payload):
+        with _LOCK:
+            con = self._connect()
+            try:
+                cur = con.execute(
+                    "INSERT INTO changes(t,kind,target,description,payload) VALUES(?,?,?,?,?)",
+                    (time.strftime("%Y-%m-%d %H:%M:%S %z"), str(kind), str(target),
+                     str(description), str(payload)))
+                con.commit()
+                return self.get_change(cur.lastrowid)
+            finally:
+                con.close()
+
+    def get_change(self, change_id):
+        con = self._connect()
+        try:
+            r = con.execute(f"SELECT {','.join(self._CH_KEYS)} FROM changes WHERE id=?",
+                            (int(change_id),)).fetchone()
+            return _row(r, self._CH_KEYS) if r else None
+        finally:
+            con.close()
+
+    def list_changes(self, limit=20, status=None):
+        con = self._connect()
+        try:
+            if status:
+                rows = con.execute(
+                    f"SELECT {','.join(self._CH_KEYS)} FROM changes WHERE status=? "
+                    "ORDER BY id DESC LIMIT ?", (str(status), int(limit))).fetchall()
+            else:
+                rows = con.execute(
+                    f"SELECT {','.join(self._CH_KEYS)} FROM changes ORDER BY id DESC LIMIT ?",
+                    (int(limit),)).fetchall()
+            return [_row(r, self._CH_KEYS) for r in rows]
+        finally:
+            con.close()
+
+    def set_change(self, change_id, status, metric_before=None, metric_after=None, note=None):
+        with _LOCK:
+            con = self._connect()
+            try:
+                con.execute(
+                    "UPDATE changes SET status=?, metric_before=COALESCE(?,metric_before), "
+                    "metric_after=COALESCE(?,metric_after), note=COALESCE(?,note), "
+                    "decided_t=? WHERE id=?",
+                    (str(status), metric_before, metric_after, note,
+                     time.strftime("%Y-%m-%d %H:%M:%S %z"), int(change_id)))
+                con.commit()
+                return self.get_change(change_id)
             finally:
                 con.close()
 

@@ -1021,7 +1021,239 @@ def _dream_worker(interval_s):
             _consolidate_once()
         except Exception as e:
             log_line(f"dream hata: {e}")
+        if os.environ.get("THEMACHINE_SELF_IMPROVE", "1") != "0":
+            try:
+                _self_improve_once()
+            except Exception as e:
+                log_line(f"self-improve hata: {e}")
         _t.sleep(interval_s)
+
+# ---------------- kendini geliştirme (Faz D, ölçüm kapılı) ----------------
+
+_PERSONALITY_EDITABLE = {"traits", "speech", "curiosity", "initiative", "development"}
+_LIST_FIELDS = {"traits", "permissions"}
+
+def _run_tests(cwd, modules=None, timeout=240):
+    """BASE altında unittest koşar; (passed, failed) döndürür, koşulamazsa (0, -1)."""
+    if getattr(sys, "frozen", False):
+        return 0, -1
+    args = [sys.executable, "-B", "-m", "unittest"]  # -B: bayat .pyc yeniden kullanilmez
+    if modules:
+        args += list(modules)
+    else:
+        args += ["discover", "-s", "tests"]
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(cwd) + os.pathsep + env.get("PYTHONPATH", "")
+    try:
+        r = subprocess.run(args, cwd=str(cwd), capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=timeout, env=env)
+    except Exception:
+        return 0, -1
+    out = (r.stderr or "") + (r.stdout or "")
+    m = re.search(r"Ran (\d+) tests?", out)
+    if not m:
+        return 0, -1
+    total = int(m.group(1))
+    mf = re.search(r"FAILED \(failures=(\d+)(?:, errors=(\d+))?\)", out)
+    failed = (int(mf.group(1)) + int(mf.group(2) or 0)) if mf else 0
+    return total - failed, failed
+
+def _metric_checks():
+    """Değişiklik öncesi/sonrası kıyas ölçümü (kişilik yüklenebiliyor mu + testler)."""
+    try:
+        p = load_personality()
+        ok = bool(p.get("identity"))
+    except Exception:
+        ok = False
+    passed, failed = _run_tests(BASE, modules=[
+        "tests.test_node_api.TestPersonalityMemory", "tests.test_memory_store", "tests.test_dream"])
+    return {"personality_ok": ok, "prompt_len": len(_personality_prompt()),
+            "tests_passed": passed, "tests_failed": failed}
+
+def _metric_score(m):
+    s = int(m.get("tests_passed", 0)) - 10 * int(m.get("tests_failed", 0))
+    s += 5 if m.get("personality_ok") else -50
+    s += 1 if int(m.get("prompt_len", 0)) > 50 else 0
+    return s
+
+def _validate_personality_updates(updates):
+    """(ok, hata) — düzenlenebilir alanlar, tip ve boy sınırları."""
+    if not isinstance(updates, dict) or not updates:
+        return False, "guncelleme bos veya sozluk degil"
+    for k, v in updates.items():
+        if k not in _PERSONALITY_EDITABLE:
+            return False, f"duzenlenemez alan: {k}"
+        if k in _LIST_FIELDS:
+            if not isinstance(v, list) or not all(isinstance(x, str) and len(x) <= 80 for x in v):
+                return False, f"{k} yazı listesi olmalı (<=80 kar)"
+        elif not isinstance(v, str) or len(v) > 300:
+            return False, f"{k} <=300 kar yazı olmalı"
+    return True, ""
+
+def propose_personality_change(updates, rationale):
+    ok, err = _validate_personality_updates(updates)
+    if not ok:
+        rec = _mem_store().add_change("personality", "personality.json", rationale or err,
+                                      json.dumps(updates or {}, ensure_ascii=False))
+        return _mem_store().set_change(rec["id"], "rejected", note=err)
+    return _mem_store().add_change("personality", "personality.json", rationale or "",
+                                   json.dumps(updates, ensure_ascii=False))
+
+def apply_personality_change(change_id):
+    """Ölçüm kapılı uygulama: skor düşerse yedekten geri alır."""
+    st = _mem_store()
+    rec = st.get_change(change_id)
+    if not rec or rec["kind"] != "personality" or rec["status"] != "proposed":
+        return rec
+    try:
+        updates = json.loads(rec["payload"] or "{}")
+    except Exception:
+        return st.set_change(change_id, "rejected", note="payload cozulemedi")
+    ok, err = _validate_personality_updates(updates)
+    if not ok:
+        return st.set_change(change_id, "rejected", note=err)
+    before = _metric_checks()
+    existed = PERSONALITY_PATH.exists()
+    backup = PERSONALITY_PATH.read_bytes() if existed else None
+    bak_path = PERSONALITY_PATH.with_suffix(f".bak{change_id}.json")
+    try:
+        if backup is not None:
+            bak_path.write_bytes(backup)
+        cur = load_personality()
+        cur.update(updates)
+        if not save_personality(cur):
+            raise RuntimeError("kisilik yazilamadi")
+        after = _metric_checks()
+        if _metric_score(after) >= _metric_score(before) and after["personality_ok"]:
+            out = st.set_change(change_id, "accepted",
+                                metric_before=json.dumps(before), metric_after=json.dumps(after),
+                                note=f"yedek: {bak_path.name}")
+            memory_add("self", "self-improve",
+                       "Kisiligimi olcum kapisindan gectigi icin guncelledim: "
+                       + rec["description"][:200], trust=0.9)
+            return out
+        # geri al
+        if backup is not None:
+            PERSONALITY_PATH.write_bytes(backup)
+        out = st.set_change(change_id, "rejected",
+                            metric_before=json.dumps(before), metric_after=json.dumps(after),
+                            note="skor dustu, geri alindi")
+        memory_add("self", "self-improve",
+                   "Kisilik degisikligi olcumde dustugu icin geri aldim: " + rec["description"][:160],
+                   trust=0.8)
+        return out
+    except Exception as e:
+        try:
+            if backup is not None:
+                PERSONALITY_PATH.write_bytes(backup)
+        except Exception:
+            pass
+        return st.set_change(change_id, "rejected", note=f"hata: {e}")
+
+def propose_code_change(target, content, description):
+    """Kod yaması önerisi kaydeder (dosyanın tam yeni içeriği); otomatik uygulanmaz."""
+    t = str(target or "")
+    parts = Path(t).parts
+    if (not t or ".." in parts or Path(t).is_absolute()
+            or Path(t).suffix not in (".py", ".json", ".md") or len(content) > 200_000):
+        rec = _mem_store().add_change("code", t, description or "", "{}")
+        return _mem_store().set_change(rec["id"], "rejected", note="gecersiz hedef/icerik")
+    payload = json.dumps({"target": t, "content": content}, ensure_ascii=False)
+    return _mem_store().add_change("code", t, description or "", payload)
+
+def _sandbox_copy():
+    import shutil as _sh
+    import tempfile as _tf
+    dst = Path(_tf.mkdtemp(prefix="machine-selfimp-"))
+    ignore = _sh.ignore_patterns("dist", "build", ".tts", ".git", "__pycache__", "data", ".loop", "*.pyc")
+    _sh.copytree(BASE, dst, dirs_exist_ok=True, ignore=ignore)
+    return dst
+
+def test_code_change(change_id):
+    """Öneriyi geçici kopyada uygular ve testleri koşar; canlıya dokunmaz."""
+    st = _mem_store()
+    rec = st.get_change(change_id)
+    if not rec or rec["kind"] != "code" or rec["status"] != "proposed":
+        return rec
+    try:
+        payload = json.loads(rec["payload"] or "{}")
+        target_rel, content = payload["target"], payload["content"]
+    except Exception:
+        return st.set_change(change_id, "rejected", note="payload cozulemedi")
+    import shutil as _sh
+    box = _sandbox_copy()
+    try:
+        dest = box / target_rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(content, encoding="utf-8")
+        passed, failed = _run_tests(box, timeout=300)
+    finally:
+        _sh.rmtree(box, ignore_errors=True)
+    if failed == -1:
+        return st.set_change(change_id, "proposed", note="olcum kosulamadi (frozen?)")
+    status = "tested_ok" if failed == 0 and passed > 0 else "tested_fail"
+    return st.set_change(change_id, status,
+                         metric_after=json.dumps({"tests_passed": passed, "tests_failed": failed}),
+                         note="kum havuzu olcumu")
+
+def apply_code_change(change_id):
+    """tested_ok öneriyi canlıya uygular; canlı ölçüm düşerse yedekten geri alır."""
+    st = _mem_store()
+    rec = st.get_change(change_id)
+    if not rec or rec["kind"] != "code" or rec["status"] != "tested_ok":
+        return rec
+    payload = json.loads(rec["payload"] or "{}")
+    dest = BASE / payload["target"]
+    existed = dest.exists()
+    backup = dest.read_bytes() if existed else None
+    before = _run_tests(BASE)
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(payload["content"], encoding="utf-8")
+        passed, failed = _run_tests(BASE)
+        if failed == 0 and passed > 0 and failed <= before[1] and passed >= before[0]:
+            out = st.set_change(change_id, "accepted",
+                                metric_before=json.dumps({"tests_passed": before[0], "tests_failed": before[1]}),
+                                metric_after=json.dumps({"tests_passed": passed, "tests_failed": failed}))
+            memory_add("self", "self-improve",
+                       "Kod degisikligini olcumden gecirdim ve uyguladim: " + str(payload["target"]), trust=0.9)
+            return out
+        raise RuntimeError("canli olcum dusustu")
+    except Exception as e:
+        if backup is not None:
+            dest.write_bytes(backup)
+        elif existed is False and dest.exists():
+            dest.unlink()
+        return st.set_change(change_id, "rejected", note=f"geri alindi: {e}")
+
+def _self_improve_once():
+    """Rüya döngüsünün kendini geliştirme adımı: LLM önerir, ölçüm kapısı uygular."""
+    cur = load_personality()
+    prompt = ("MACHINE, kalıcı kişiliğini küçük ve ölçülebilir bir iyileştirmeyle geliştir.\n"
+              "Mevcut kişilik özeti: " + json.dumps({k: cur.get(k) for k in
+              ("traits", "speech", "curiosity", "initiative", "development")}, ensure_ascii=False)[:1200] + "\n"
+              "Yalnızca JSON döndür. Değişiklik gerekmiyorsa {\"none\": true}. "
+              "Gerekiyorsa {\"updates\": {\"<alan>\": <yeni değer>}, \"rationale\": \"<neden, en az 20 karakter>\"}. "
+              "Düzenlenebilir alanlar: traits (yazı listesi), speech, curiosity, initiative, development (yazı). "
+              "Kimliği değiştirme önerme. Küçük tut: en fazla 2 alan.")
+    try:
+        raw = llm_generate(prompt, timeout=120) or ""
+    except Exception as e:
+        return {"action": "error", "detail": str(e)}
+    m = re.search(r"\{.*\}", raw, re.S)
+    if not m:
+        return {"action": "none"}
+    try:
+        data = json.loads(m.group(0))
+    except Exception:
+        return {"action": "none"}
+    if data.get("none") or not data.get("updates"):
+        return {"action": "none"}
+    rec = propose_personality_change(data.get("updates"), str(data.get("rationale") or ""))
+    if rec["status"] == "rejected":
+        return {"action": "rejected", "id": rec["id"], "note": rec.get("note")}
+    out = apply_personality_change(rec["id"])
+    return {"action": out["status"], "id": out["id"]}
 
 # ---------------------------- ADB araci (telefona erisim) ----------------------------
 
@@ -1958,6 +2190,12 @@ class NodeHandler(BaseHTTPRequestHandler):
         elif self.path.startswith("/api/personality"):
             self._json({"personality": load_personality(), "memory_recent": memory_recent(20),
                         "initiatives": list(INITIATIVES)[-10:]})
+        elif self.path.startswith("/api/changes"):
+            try:
+                lim = _query_int(self.path, "limit", 20)
+            except Exception:
+                lim = 20
+            self._json({"changes": _mem_store().list_changes(lim)})
         elif self.path.startswith("/api/events"):
             with NODE_LOCK:
                 evs = list(NODE_STATE.get("events", []))
@@ -2135,6 +2373,25 @@ class NodeHandler(BaseHTTPRequestHandler):
                     return
                 answer = chat_answer(text)
                 self._json({"ok": True, "answer": answer, "model": _chat_cfg()["model"]})
+            except Exception as e:
+                self._json({"ok": False, "error": str(e)}, 400)
+            return
+        if self.path.startswith("/api/self-improve"):
+            try:
+                ln = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(ln).decode() or "{}")
+                kind = str(body.get("kind") or "personality")
+                if kind == "code-test":
+                    rec = test_code_change(int(body.get("id", 0)))
+                elif kind == "code-apply":
+                    rec = apply_code_change(int(body.get("id", 0)))
+                elif kind == "code-propose":
+                    rec = propose_code_change(body.get("target"), str(body.get("content") or ""),
+                                              str(body.get("description") or ""))
+                else:
+                    self._json({"ok": True, "result": _self_improve_once()})
+                    return
+                self._json({"ok": True, "change": rec})
             except Exception as e:
                 self._json({"ok": False, "error": str(e)}, 400)
             return

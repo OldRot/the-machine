@@ -182,6 +182,11 @@ class TestGetEndpoints(ApiBase):
         code, body = self.get("/api/speak")
         self.assertEqual(code, 404)  # ses altyapisi kaldirildi
 
+    def test_api_changes_list(self):
+        code, body = self.get("/api/changes")
+        self.assertEqual(code, 200)
+        self.assertIn("changes", body)
+
     def test_api_admin_status(self):
         code, body = self.get("/api/admin_status")
         self.assertEqual(code, 200)
@@ -294,6 +299,12 @@ class TestPostEndpoints(ApiBase):
             code, body = self.post("/api/elevate", {})
         self.assertEqual(code, 200)
         self.assertTrue(body["elevating"])
+
+    def test_self_improve_none(self):
+        with mock.patch.object(node, "llm_generate", return_value='{"none": true}'):
+            code, body = self.post("/api/self-improve", {})
+        self.assertEqual(code, 200)
+        self.assertEqual(body["result"]["action"], "none")
 
     def test_chat_empty_text_rejected(self):
         code, body = self.post("/api/chat", {})

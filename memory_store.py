@@ -871,8 +871,24 @@ class MemoryStore:
                 con.execute(f"UPDATE skills SET {col}={col}+1, last_used=? WHERE id=?",
                             (self._now(), int(skill_id)))
                 con.commit()
+                if not ok:  # tekrar tekrar bozulan beceri emekliye ayrılır
+                    r = con.execute("SELECT successes,failures FROM skills WHERE id=?",
+                                    (int(skill_id),)).fetchone()
+                    if r and r[1] >= 5 and r[1] > r[0] * 2:
+                        con.execute("UPDATE skills SET active=0 WHERE id=?", (int(skill_id),))
+                        con.commit()
             finally:
                 con.close()
+
+    def pending_predictions(self):
+        con = self._connect()
+        try:
+            rows = con.execute(
+                "SELECT id,t,goal_id,action_type,action,expected,confidence FROM predictions "
+                "WHERE status='pending' ORDER BY id").fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            con.close()
 
     def set_session_summary(self, session_id, summary):
         if session_id is None or not summary:

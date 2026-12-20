@@ -1670,8 +1670,8 @@ def _spawn_goal_from_finding(finding):
     _decompose_goal(g)
     return g
 
-def _decompose_goal(goal):
-    """Hedefi en fazla 3 alt hedefe böler (uzun ufuklu planlama, Faz J)."""
+def _decompose_goal(goal, depth=0):
+    """Hedefi en fazla 3 alt hedefe böler; çocukları da bir seviye daha böler (Faz J)."""
     try:
         st = _mem_store()
         if st.children(goal["id"]):
@@ -1686,6 +1686,9 @@ def _decompose_goal(goal):
                 made.append(st.add_goal(t[:240], drive=goal.get("drive") or "curiosity",
                                         priority=max(1.0, float(goal.get("priority", 5)) - 0.5),
                                         detail=f"üst hedef #{goal['id']}", parent_id=goal["id"]))
+        if depth < 1:  # özyineleme: alt hedefler de bir seviye ayrışır
+            for kid in made:
+                _decompose_goal(kid, depth + 1)
         return made
     except Exception:
         return []
@@ -1713,9 +1716,24 @@ def _maybe_complete_parents(goal):
         pass
 
 def _self_audit_once():
-    """Metabiliş turu: öngörü kalibrasyonu + zayıf araçlar + hedef durumu (Faz K)."""
+    """Metabiliş turu: öngörü kalibrasyonu + zayıf araçlar + hedef durumu (Faz K).
+
+    Raporlamakla kalmaz: bayat öngörüleri düşürür, zayıf araca öğrenme hedefi üretir.
+    """
     try:
         st = _mem_store()
+        try:  # 1 saatten eski çözülmemiş öngörüler geçersiz sayılır
+            import datetime as _dt
+            cutoff = _dt.datetime.now() - _dt.timedelta(hours=1)
+            for p in st.pending_predictions():
+                try:
+                    pt = _dt.datetime.strptime(p["t"][:19], "%Y-%m-%d %H:%M:%S")
+                except Exception:
+                    continue
+                if pt < cutoff:
+                    st.resolve_prediction(p["id"], False, "süresi doldu (çözülmedi)")
+        except Exception:
+            pass
         ok, total = st.prediction_stats()
         calib = st.calibration()
         act = st.active_goals(50)
@@ -1725,6 +1743,18 @@ def _self_audit_once():
                + ", ".join(f"k{c['bucket']}:{c['fulfilled']}/{c['total']}" for c in calib or [])
                + f". Aktif hedef {len(act)}. Araç güvenleri (son): {weak}.")
         memory_add("self", "metacognition", "Öz-denetim: " + txt[:900], trust=0.85)
+        # eyleme dönüş: güveni düşük araç için öğrenme hedefi üret (benzeri yoksa)
+        spawned = []
+        for b in tools:
+            if float(b["confidence"]) < 0.35 and int(b["evidence"]) >= 2:
+                gtext = f"Zayıf aracı geliştir: {b['key']}"
+                if not any(b["key"] in g["text"] for g in act):
+                    st.add_goal(gtext, drive="competence", priority=6.0,
+                                detail="öz-denetim bulgusu")
+                    spawned.append(b["key"])
+        if spawned:
+            memory_add("self", "thought",
+                       "Öz-denetimden öğrenme hedefleri ürettim: " + ", ".join(spawned), trust=0.8)
         log_line(f"metacognition: {txt[:160]}")
         return {"ok": ok, "total": total, "active_goals": len(act)}
     except Exception as e:
@@ -1866,7 +1896,7 @@ def _cognitive_once():
             "Hedef: " + goal["text"] + f"\nAtılan adım ({atype}): {action[:300]}"
             f"\nGözlenen sonuç: {out[:800] or '(boş)'}"
             "\nYalnızca JSON döndür: {\"summary\": \"<kısa sonuç>\", \"progress_delta\": < -20..60 arası tam sayı >, "
-            "\"done\": true/false}")
+            "\"done\": true/false, \"user_belief\": \"<kullanıcı hakkında öğrendiğin tek hipotez veya boş>\"}")
         try:
             delta = max(-20, min(60, int(judge.get("progress_delta", 10 if out else 0))))
         except Exception:
@@ -1890,8 +1920,12 @@ def _cognitive_once():
         memory_add("self", "cognitive",
                    f"Hedef adımı [{goal['text'][:80]}] {atype}: {last_summary} (ilerleme %{progress})", trust=0.8)
         log_line(f"cognitive: hedef#{goal['id']} adım{step_no + 1} {atype} -> %{progress} {last_summary[:100]}")
-        try:  # kendilik modeli: araç güveni güncellenir (Faz H)
+        try:  # kendilik + dünya modeli güncellenir (Faz H)
             st.belief_upsert("self", f"tool:{atype}", "", 0.05 if (delta >= 0 and out) else -0.1)
+            st.belief_upsert("world", f"action:{atype}", last_summary[:140],
+                             0.03 if delta >= 0 else -0.05)
+            if delta < 0:
+                st.belief_upsert("self", f"drive:{goal.get('drive')}", "", -0.05)
             _ub = str(judge.get("user_belief") or "").strip()
             if _ub:
                 import hashlib as _hl
@@ -1948,15 +1982,21 @@ def _cognitive_worker(interval_s):
 def _core_once(organs=()):
     """Yaşayan çekirdek turu: algıları boşalt -> hedeflere işle -> bilişsel adımlar ->
     vadesi gelen organlar (merak / rüya+öz-denetim+kendini geliştirme)."""
-    st = _mem_store()
+    st = None
     try:
+        st = _mem_store()
         for p in st.drain_percepts(10):
             _drive_touch_safe("curiosity", 1.0)
             if len(p.get("text", "")) > 10:
                 _spawn_goal_from_finding(p["text"])
     except Exception as e:
         log_line(f"core algi hata: {e}")
-    res = _cognitive_once()
+    try:
+        res = _cognitive_once()
+    except Exception as e:
+        log_line(f"core bilinc hata: {e}")
+        res = {"action": "error", "detail": str(e)}
+    _drive_touch_safe("continuity", -0.5)  # cekirdek turu sag salim bitti: sureklilik doyumu
     if "curiosity" in organs:
         try:
             _curiosity_once()
@@ -2057,6 +2097,9 @@ def _curiosity_once():
         if not finding:
             return
         rec = memory_add("world", "curiosity-loop", finding, trust=0.6)
+        _drive_touch_safe("curiosity", -1.0)  # bulgu merak basincini doyurur
+        _emit_percept("curiosity", finding)
+        memory_add("self", "thought", "Merak bulgusu üzerinde düşünüyorum: " + finding[:200], trust=0.6)
         item = {"t": rec["t"], "text": finding, "important": bool(data.get("important"))}
         INITIATIVES.append(item)
         del INITIATIVES[:-10]
@@ -2168,6 +2211,7 @@ def _chat_record(text, ans):
         sid = _chat_session()
         st.add_message(sid, "user", str(text))
         st.add_message(sid, "assistant", ans)
+        _drive_touch_safe("attunement", -0.8)  # kullaniciyla etkilesim uyum surucusunu doyurur (Faz G)
     except Exception:
         pass
 

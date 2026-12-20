@@ -671,15 +671,17 @@ class TestAdbTool(unittest.TestCase):
                 return 1, ""  # klon yok
             if "push" in args:
                 return 0, "pushed"
-            if "klon.sh" in args:
-                return 0, "KLON CALISTI"
-            if "aktif.txt" in args:
-                return 0, "KLON AKTIF"
+            if "s.sh" in args:
+                return 0, "ok"
+            if ".m" in args:
+                return 0, "ok 2026-12-20"
             return 0, ""
 
         with mock.patch.object(node, "_adb_run", fake_run), \
                 mock.patch.object(node, "_adb_clone_package", lambda: node.Path("pkg")), \
                 mock.patch.object(node, "_adb_audit", lambda *a, **k: None), \
+                mock.patch.object(node, "_clone_stamp", lambda: 0.0), \
+                mock.patch.object(node, "_clone_stamp_set", lambda: None), \
                 mock.patch.object(node, "memory_add", lambda *a, **k: {"t": "now"}):
             done, info = node._adb_clone_once()
         self.assertTrue(done)

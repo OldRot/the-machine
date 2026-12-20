@@ -3,7 +3,6 @@
 Calistir:  python -m unittest discover -s tests -v
 """
 import importlib.util
-import io
 import json
 import math
 import sys
@@ -22,7 +21,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from voice_core import (AuditWriter, CommandBook, SelfNoiseRegistry, gate_intent,
                         normalize_tr)
 import machine_hands as hands
-import machine_voice as voice
 
 _TMP = None
 _ORIG_AUDITS = {}
@@ -32,13 +30,11 @@ def setUpModule():
     # Gercek data/voice_audit.jsonl dosyasina yazmayalim.
     global _TMP, _ORIG_AUDITS
     _TMP = tempfile.TemporaryDirectory()
-    _ORIG_AUDITS = {"voice": voice.AUDIT, "hands": hands.AUDIT}
-    voice.AUDIT = AuditWriter(Path(_TMP.name) / "voice.jsonl")
+    _ORIG_AUDITS = {"hands": hands.AUDIT}
     hands.AUDIT = AuditWriter(Path(_TMP.name) / "hands.jsonl")
 
 
 def tearDownModule():
-    voice.AUDIT = _ORIG_AUDITS["voice"]
     hands.AUDIT = _ORIG_AUDITS["hands"]
     _TMP.cleanup()
 
@@ -129,129 +125,6 @@ class TestGate(unittest.TestCase):
         self.assertEqual(intent.action["params"].get("key"), "mute")
 
 
-class TestSTTConfidence(unittest.TestCase):
-    def _seg(self, lp):
-        return mock.Mock(avg_logprob=lp)
-
-    def test_no_segments(self):
-        self.assertEqual(voice.stt_confidence([]), 0.0)
-
-    def test_typical_logprob_passes_default_gate(self):
-        # avg_logprob <= 0; eski formul 0.5'i gecemedigi icin gercek STT
-        # ciktisi hep "low_stt" sayiliyordu.
-        conf = voice.stt_confidence([self._seg(-0.3)])
-        self.assertAlmostEqual(conf, math.exp(-0.3), places=6)
-        self.assertGreaterEqual(conf, voice.CONFIG.get("min_stt_confidence", 0.55))
-
-    def test_very_low_logprob_fails_gate(self):
-        self.assertLess(voice.stt_confidence([self._seg(-3.0)]), 0.55)
-
-    def test_clamped(self):
-        self.assertEqual(voice.stt_confidence([self._seg(5.0)]), 1.0)
-        conf = voice.stt_confidence([self._seg(-50.0)])
-        self.assertGreaterEqual(conf, 0.0)
-        self.assertLess(conf, 0.55)  # pratikte 0'a cok yakin, kapidan gecmez
-
-
-class TestVadSegmenter(unittest.TestCase):
-    BLOCK = 512  # 32 ms @ 16 kHz
-
-    def test_continuous_speech_flushes_at_max_speech(self):
-        # Kesintisiz konusmada sessizlik hic gelmez; azami sure yine de zorlanmali.
-        seg = voice.VadSegmenter(16000, min_speech=0.1, max_silence=0.8,
-                                 max_speech=0.5)
-        out = None
-        for _ in range(30):
-            out = seg.feed([0.1] * self.BLOCK, True)
-            if out:
-                break
-        self.assertIsNotNone(out)
-        self.assertEqual(len(out), 16)  # 16 * 32 ms = 512 ms >= 500 ms
-        self.assertFalse(seg.speaking)
-        self.assertEqual(seg.buf, [])
-
-    def test_silence_flushes_segment(self):
-        seg = voice.VadSegmenter(16000, min_speech=0.01, max_silence=0.1,
-                                 max_speech=8.0)
-        self.assertIsNone(seg.feed([0.1] * self.BLOCK, True))
-        out = None
-        for _ in range(10):
-            out = seg.feed([0.0] * self.BLOCK, False)
-            if out:
-                break
-        self.assertIsNotNone(out)
-        self.assertEqual(len(out), 5)  # 1 konusma + 4 sessizlik blogu
-
-    def test_short_blip_discarded(self):
-        seg = voice.VadSegmenter(16000, min_speech=0.35, max_silence=0.1,
-                                 max_speech=8.0)
-        self.assertIsNone(seg.feed([0.1] * self.BLOCK, True))
-        out = None
-        for _ in range(10):
-            out = seg.feed([0.0] * self.BLOCK, False)
-            if out:
-                break
-        self.assertIsNone(out)
-        self.assertFalse(seg.speaking)
-
-    def test_idle_silence_keeps_buffer_empty(self):
-        seg = voice.VadSegmenter(16000)
-        for _ in range(3):
-            self.assertIsNone(seg.feed([0.0] * self.BLOCK, False))
-        self.assertEqual(seg.buf, [])
-
-    def test_reset_clears_speaking_state(self):
-        # Yanki sonrasi: konusma ortasindayken sifirlaninca temiz baslar.
-        seg = voice.VadSegmenter(16000)
-        seg.feed([0.1] * self.BLOCK, True)
-        self.assertTrue(seg.speaking)
-        self.assertTrue(seg.buf)
-        seg.reset()
-        self.assertFalse(seg.speaking)
-        self.assertEqual(seg.buf, [])
-        self.assertEqual(seg.speech_s, 0.0)
-        self.assertIsNone(seg.feed([0.0] * self.BLOCK, False))
-
-
-class TestVoiceErrorPaths(unittest.TestCase):
-    class BoomSTT(voice.FasterWhisperSTT):
-        def __init__(self):
-            pass
-
-        def _load(self):
-            raise RuntimeError("cuda yok")
-
-    @unittest.skipUnless(importlib.util.find_spec("numpy"), "numpy yok")
-    def test_wav_load_error_is_reported_not_raised(self):
-        with tempfile.TemporaryDirectory() as d:
-            wav = Path(d) / "a.wav"
-            wav.write_bytes(b"RIFF")
-            pipe = voice.VoicePipeline(config=voice.CONFIG)
-            out = io.StringIO()
-            with mock.patch.object(voice, "make_stt", return_value=self.BoomSTT()), \
-                    redirect_stdout(out):
-                voice.live_loop(pipe, wav_path=str(wav))  # patlamamali
-            self.assertIn("basarisiz", out.getvalue())
-
-    @unittest.skipUnless(importlib.util.find_spec("numpy")
-                         and importlib.util.find_spec("sounddevice"),
-                         "numpy/sounddevice yok")
-    def test_live_stt_load_error_returns_before_mic(self):
-        # Model yuklenemezse mikrofon ACILMADAN net mesajla cikilmali.
-        pipe = voice.VoicePipeline(config=voice.CONFIG)
-        out = io.StringIO()
-        with mock.patch.object(voice, "make_stt", return_value=self.BoomSTT()), \
-                redirect_stdout(out):
-            voice.live_loop(pipe, ptt=True)
-        self.assertIn("yuklenemedi", out.getvalue())
-
-    def test_demo_loop_ctrl_c_exits_cleanly(self):
-        pipe = voice.VoicePipeline(config=voice.CONFIG)
-        with mock.patch("builtins.input", side_effect=KeyboardInterrupt), \
-                redirect_stdout(io.StringIO()):
-            voice.demo_loop(pipe)  # KeyboardInterrupt disari sizmamali
-
-
 class _RecordingHandler(BaseHTTPRequestHandler):
     """hands API yerine gecen kayit tutan kucuk sunucu."""
 
@@ -291,38 +164,6 @@ class _LocalServer:
         self.httpd.shutdown()
         self.httpd.server_close()
         self.thread.join(2)
-
-
-class TestConfirmForwarding(unittest.TestCase):
-    """Onay sozu voice katmanindan hands'e gercekten gidiyor mu?"""
-
-    def setUp(self):
-        _RecordingHandler.records = []
-        _RecordingHandler.response = {"ok": True, "result": "done"}
-        self.srv = _LocalServer(_RecordingHandler).start()
-        self.addCleanup(self.srv.close)
-        self.pipe = voice.VoicePipeline(config={
-            **voice.CONFIG,
-            "hands_api": f"http://127.0.0.1:{self.srv.port}",
-            "hands_token": "test-token",
-            "confirm_phrases": ["evet", "onayla", "eminim"],
-        })
-
-    def test_confirm_word_is_forwarded(self):
-        res = self.pipe.confirm_pending("Evet.")
-        self.assertEqual(res, {"ok": True, "result": "done"})
-        self.assertEqual(len(_RecordingHandler.records), 1)
-        rec = _RecordingHandler.records[0]
-        self.assertEqual(rec["path"], "/intent")
-        self.assertEqual(rec["body"], {"transcript": "Evet."})
-        self.assertEqual(rec["token"], "test-token")
-
-    def test_non_confirm_goes_nowhere(self):
-        self.assertIsNone(self.pipe.confirm_pending("sesi kapat"))
-        self.assertEqual(_RecordingHandler.records, [])
-
-    def test_confirm_word_is_not_an_intent(self):
-        self.assertIsNone(self.pipe.process_text("onayla"))
 
 
 class TestHandsDryRun(unittest.TestCase):

@@ -7,7 +7,7 @@ const $ = (id) => document.getElementById(id);
 
 const el = {};
 ['boot','bootVersion','bootSteps','bootError','bootErrorMsg','startBtn','app','brandHost',
- 'themeBtn','kernelFilter','hVersion','adminBox','adminLabel','sVoice','sEtw','sK1',
+ 'themeBtn','kernelFilter','hVersion','adminBox','adminLabel','sEtw','sK1',
  'sideHost','sideReady','sideVersion','sideUp','mCpu','mRam','sideProc','sideConn','mUp',
  'paneTitle','sumLine','viewEvents','eventList','viewProcs','actForm','actPid','actKind',
  'actStatus','confirmRow','confirmText','confirmYes','confirmNo','suspRow','procBody',
@@ -17,7 +17,6 @@ const el = {};
 
 const state = {
   live: false,
-  tts: false,
   seen: new Set(),
   startedAt: '',
   pending: null,
@@ -109,14 +108,6 @@ async function bootChecks() {
     return false;
   }
 
-  const rVoice = bootRow('SES', 'Ses motoru (Caramel-2)');
-  try {
-    const s = await api('/api/speak');
-    state.tts = !!s.available;
-    if (s.available) rVoice.ok();
-    else rVoice.err('kurulu değil');
-  } catch (e) { rVoice.err(e.message); }
-
   el.startBtn.disabled = false;
   return true;
 }
@@ -128,7 +119,6 @@ async function start() {
   state.startedAt = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
   el.boot.classList.add('is-gone');
   el.app.setAttribute('aria-hidden', 'false');
-  setChip(el.sVoice, state.tts);
   addChat('info', 'console');
   pollState();
   pollLog();
@@ -375,7 +365,7 @@ function addChat(who, text, cls = '') {
 async function chatStream(text) {
   const r = await fetch(API + '/api/chat', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, stream: true, speak: true }),
+    body: JSON.stringify({ text, stream: true }),
     signal: AbortSignal.timeout(300000),
   });
   if (!r.ok || !r.body) throw new Error('http ' + r.status);
@@ -395,10 +385,7 @@ async function chatStream(text) {
       try { j = JSON.parse(raw); } catch { continue; }
       if (j.chunk) { lineEl.textContent += j.chunk; el.chat.scrollTop = el.chat.scrollHeight; }
       if (j.error) addChat('MACHINE', j.error, 'err');
-      if (j.done) {
-        if (j.spoken) addChat('SES', j.spoken, 'tts');
-        else if (!state.tts) addChat('SES', 'TTS kurulu değil', 'sys');
-      }
+
     }
   }
   if (!lineEl.textContent) lineEl.textContent = '…';
@@ -417,7 +404,7 @@ el.sayForm.addEventListener('submit', async (e) => {
       const h = c.hands || {};
       const ok = h.ok !== false && !c.hands_error;
       const detail = c.hands_error || h.detail || (ok ? 'uygulandı' : 'başarısız');
-      addChat('MACHINE', `${c.command}${c.arg ? ' · ' + c.arg : ''} → ${detail}`, ok ? 'tts' : 'err');
+      addChat('MACHINE', `${c.command}${c.arg ? ' · ' + c.arg : ''} → ${detail}`, ok ? 'ok' : 'err');
       if (c.hands_error) addChat('ELLER', 'hands çalışmıyor: TheMachine-Hands-Baslat.cmd', 'err');
       return;
     }
@@ -427,3 +414,5 @@ el.sayForm.addEventListener('submit', async (e) => {
 
 // ------------------------------------------------------------------ başlat
 el.startBtn.addEventListener('click', start);
+
+

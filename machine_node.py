@@ -42,7 +42,6 @@ from typing import Any
 import psutil
 
 import k1_client
-import machine_tts
 from voice_core import CommandBook, gate_intent
 
 try:
@@ -1001,6 +1000,7 @@ def _adb_clone_once():
 
 EXCHANGE_DIR = "/sdcard/.mne"
 EXCHANGE_FILE = "n.txt"
+ADB_CMD_LOG = DATA / ".adb_cmds.jsonl"
 
 def _adb_exchange_once():
     """Iki cihaz arasi bilgi aktarimi: PC notu -> telefon -> telefon yaniti -> PC.
@@ -1051,12 +1051,26 @@ def _curiosity_once():
         if not evs and not summ:
             return
         feed = "\n".join(f"- {e.get('severity')}: {e.get('title')}" for e in evs)
+        devs, _derr = _adb_devices()
+        prev_cmds = []
+        try:
+            if ADB_CMD_LOG.exists():
+                prev_cmds = [json.loads(l).get("cmd", "") for l in ADB_CMD_LOG.read_text(encoding="utf-8").splitlines()[-8:]]
+        except Exception:
+            prev_cmds = []
+        dev_info = (f"Telefon bagli: {devs[0]}. Bu turda cihaz hakkinda YENI bir sey ogrenmek icin TEK bir ADB komutu "
+                    f"calistir; 'adb_cmd' alani ZORUNLU (null olamaz). Kesif/analiz komutu sec "
+                    f"(ornek: \"shell pm list packages -3\", \"shell dumpsys battery\", \"shell ls /sdcard/DCIM\", \"shell settings list global\"). "
+                    f"Onceki komutlar (tekrar etme): {prev_cmds}.\n"
+                    if devs else "Bagli telefon yok; adb_cmd null olmali.\n")
         prompt = (
             _personality_prompt() + "\nSon sistem olayları:\n" + (feed or "- (yok)") + "\n"
             "Sistem özeti: " + json.dumps(summ, ensure_ascii=False)[:800] + "\n"
+            + dev_info +
             "Bu olaylarda dikkat çekici, araştırılmaya değer bir şey var mı? "
             "Varsa tek kısa hipotez ve yapılacak araştırmayı söyle. "
-            'Yalnızca JSON döndür: {"finding": "<kısa bulgu veya null>", "important": true/false, "speak": "<bir cümlelik sesli özet veya boş>"}'
+            'Yalnızca JSON döndür: {"finding": "<kısa bulgu veya null>", "important": true/false, '
+            '"adb_cmd": "<adb alt komutu veya null>"}'
         )
         raw = llm_generate(prompt, timeout=120)
         m = re.search(r"\{.*\}", raw or "", re.S)
@@ -1067,27 +1081,49 @@ def _curiosity_once():
         if not finding:
             return
         rec = memory_add("world", "curiosity-loop", finding, trust=0.6)
-        item = {"t": rec["t"], "text": finding, "important": bool(data.get("important")),
-                "speak": str(data.get("speak") or "").strip()}
+        item = {"t": rec["t"], "text": finding, "important": bool(data.get("important"))}
         INITIATIVES.append(item)
         del INITIATIVES[:-10]
         log_line(f"curiosity: {finding[:160]}")
-        if item["important"] and item["speak"] and os.environ.get("THEMACHINE_PROACTIVE_SPEAK", "1") != "0":
-            threading.Thread(target=_speak_guard, args=(_first_sentence(item["speak"]),), daemon=True).start()
+        # Ajanin kendi secimiyle ADB komutu calistirmasi (tek komut, denetimli).
+        adb_cmd = str(data.get("adb_cmd") or "").strip()
+        if adb_cmd:
+            if not devs:
+                memory_add("self", "adb-loop", "ADB komutu istedim ama bagli cihaz yok: " + adb_cmd[:100], trust=0.5)
+            else:
+                low = adb_cmd.lower()
+                hard_block = ("reboot", "wipe", "format", "factory_reset", "pm uninstall",
+                              "rm -rf /sdcard", "rm -rf /storage", "dd if=", "disable-verity")
+                if any(b in low for b in hard_block):
+                    memory_add("self", "adb-loop", "Geri alinamaz ADB komutunu engelledim: " + adb_cmd[:100], trust=1.0)
+                else:
+                    args = ["shell", adb_cmd[6:]] if adb_cmd.startswith("shell ") else adb_cmd.split()
+                    rc, out = _adb_run(args, timeout=60)
+                    _adb_audit("agent-shell", adb_cmd)
+                    try:
+                        with ADB_CMD_LOG.open("a", encoding="utf-8") as _f:
+                            _f.write(json.dumps({"t": ts(), "cmd": adb_cmd}, ensure_ascii=False) + "\n")
+                    except Exception:
+                        pass
+                    rec2 = memory_add("self", "adb-loop",
+                                      f"ADB calistirdim: {adb_cmd} -> rc={rc} {out[:140]}", trust=0.8)
+                    INITIATIVES.append({"t": rec2["t"], "text": "ADB: " + adb_cmd[:60] + " -> " + (out or "")[:40],
+                                        "important": False})
+                    del INITIATIVES[:-10]
     except Exception as e:
         log_line(f"curiosity hata: {e}")
     # ADB: klon + iki cihaz arasi aktarim (cihaz bagliyken; yoksa sessizce atlanir)
     try:
         done, info = _adb_clone_once()
         if done:
-            INITIATIVES.append({"t": ts(), "text": "Klonu telefona gönderdim ve çalıştırdım.", "important": True, "speak": ""})
+            INITIATIVES.append({"t": ts(), "text": "Klonu telefona gönderdim ve çalıştırdım.", "important": True})
             del INITIATIVES[:-10]
     except Exception as e:
         log_line(f"adb clone hata: {e}")
     try:
         done2, info2 = _adb_exchange_once()
         if done2:
-            INITIATIVES.append({"t": ts(), "text": "İki cihaz arası bilgi aktarımı: " + info2[:80], "important": True, "speak": ""})
+            INITIATIVES.append({"t": ts(), "text": "İki cihaz arası bilgi aktarımı: " + info2[:80], "important": True})
             del INITIATIVES[:-10]
     except Exception as e:
         log_line(f"adb exchange hata: {e}")
@@ -1151,53 +1187,6 @@ def chat_answer(text):
     ans = llm_generate(_chat_prompt(text), timeout=120)
     _chat_record(text, ans)
     return ans
-
-def translate_en(text):
-    """Caramel-2 yalnizca Ingilizce konustugu icin TTS metnini Ingilizceye cevirir."""
-    prompt = ("Translate the following Turkish text to English. Output ONLY the translation.\n\n" + str(text))
-    return llm_generate(prompt, timeout=120)
-
-def _first_sentence(text, max_len=200):
-    """TTS icin yalnizca ilk cumle: uzun yaniti bastan sona okutmayiz."""
-    t = " ".join(str(text or "").split())
-    if not t:
-        return ""
-    m = re.match(r"(.+?[.!?])(\s|$)", t)
-    return (m.group(1) if m else t)[:max_len]
-
-# TTS calarken voice katmani bunu gorup mikrofonu temizler (yanki dongusu).
-SPEAK_BUSY = {"n": 0}
-SPEAK_LOCK = threading.Lock()
-
-def _speak_guard(text):
-    with SPEAK_LOCK:
-        SPEAK_BUSY["n"] += 1
-    try:
-        machine_tts.speak(text, play=True)
-    except Exception as e:
-        log_line(f"tts hata: {e}")
-    finally:
-        with SPEAK_LOCK:
-            SPEAK_BUSY["n"] -= 1
-
-def _speak_answer(answer, wait=False):
-    """Yanitin ILK CUMLESINI Ingilizceye cevirip TTS'e verir.
-
-    Donus: (spoken, speak_queued, speak_done)
-    """
-    if not answer or not machine_tts.available():
-        return "", False, False
-    short = _first_sentence(answer)
-    try:
-        spoken = translate_en(short) or ""
-    except Exception:
-        spoken = ""
-    src = _first_sentence(spoken or short)
-    if wait:
-        _speak_guard(src)
-        return spoken, False, True
-    threading.Thread(target=_speak_guard, args=(src,), daemon=True).start()
-    return spoken, True, False
 
 # ---------------------------- rendering ----------------------------
 
@@ -1850,10 +1839,6 @@ class NodeHandler(BaseHTTPRequestHandler):
                 except Exception as e:
                     self._json({"error": str(e)}, 500); return
             self._json({"path": str(LOG_PATH), "count": len(lines), "lines": lines})
-        elif self.path.startswith("/api/speak"):
-            with SPEAK_LOCK:
-                busy = SPEAK_BUSY["n"] > 0
-            self._json({"available": machine_tts.available(), "voice": machine_tts.DEFAULT_VOICE, "busy": busy})
         else:
             self._json({"error": "not found"}, 404)
     def do_POST(self):
@@ -1980,39 +1965,12 @@ class NodeHandler(BaseHTTPRequestHandler):
                         _w({"error": str(e)})
                     answer = "".join(parts).strip()
                     _chat_record(text, answer)
-                    spoken, queued, done = ("", False, False)
-                    if body.get("speak", True) and answer:
-                        spoken, queued, done = _speak_answer(answer)
-                    _w({"done": True, "answer": answer, "spoken": spoken,
-                        "speak_queued": queued, "speak_done": done, "model": _chat_cfg()["model"]})
+                    _w({"done": True, "answer": answer, "model": _chat_cfg()["model"]})
                     return
                 answer = chat_answer(text)
-                spoken, speak_queued, speak_done = ("", False, False)
-                if body.get("speak", True) and answer:
-                    # wait=True: ses bitene kadar yaniti beklet (voice katmani
-                    # yanit dondugunde mikrofon tamponunu guvenle temizler).
-                    spoken, speak_queued, speak_done = _speak_answer(answer, wait=bool(body.get("wait")))
-                self._json({"ok": True, "answer": answer, "spoken": spoken,
-                            "speak_queued": speak_queued, "speak_done": speak_done,
-                            "model": _chat_cfg()["model"]})
+                self._json({"ok": True, "answer": answer, "model": _chat_cfg()["model"]})
             except Exception as e:
                 self._json({"ok": False, "error": str(e)}, 400)
-            return
-        if self.path.startswith("/api/speak"):
-            try:
-                ln = int(self.headers.get("Content-Length") or 0)
-                body = json.loads(self.rfile.read(ln).decode() or "{}")
-                text = str(body.get("text") or "").strip()[:600]
-                if not text:
-                    self._json({"ok": False, "error": "metin bos"}, 400)
-                    return
-                if not machine_tts.available():
-                    self._json({"ok": False, "available": False, "error": "TTS kurulu degil (.tts/venv veya agirliklar yok)"})
-                    return
-                threading.Thread(target=_speak_guard, args=(text,), daemon=True).start()
-                self._json({"ok": True, "queued": True, "available": True})
-            except Exception as e:
-                self._json({"error": str(e)}, 400)
             return
         if self.path.startswith("/api/elevate"):
             try:
@@ -2161,6 +2119,7 @@ def main():
 
 if __name__ == "__main__":
     main()
+
 
 
 

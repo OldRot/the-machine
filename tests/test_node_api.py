@@ -172,11 +172,9 @@ class TestGetEndpoints(ApiBase):
         code, body = self.get("/api/agent-state")
         self.assertEqual(code, 404)  # agent-state ucu kamera ile birlikte kaldirildi
 
-    def test_api_speak_status(self):
+    def test_api_speak_removed(self):
         code, body = self.get("/api/speak")
-        self.assertEqual(code, 200)
-        self.assertIn("available", body)
-        self.assertIn("voice", body)
+        self.assertEqual(code, 404)  # ses altyapisi kaldirildi
 
     def test_api_admin_status(self):
         code, body = self.get("/api/admin_status")
@@ -296,54 +294,18 @@ class TestPostEndpoints(ApiBase):
         self.assertEqual(code, 400)
 
     def test_chat_returns_answer(self):
-        with mock.patch.object(node, "chat_answer", return_value="Merhaba!"), \
-                mock.patch.object(node.machine_tts, "available", return_value=False):
+        with mock.patch.object(node, "chat_answer", return_value="Merhaba!"):
             code, body = self.post("/api/chat", {"text": "selam"})
         self.assertEqual(code, 200)
         self.assertTrue(body["ok"])
         self.assertEqual(body["answer"], "Merhaba!")
-        self.assertFalse(body["speak_queued"])
 
-    def test_chat_speaks_english_translation(self):
-        import time as _time
-        said = []
-        with mock.patch.object(node, "chat_answer", return_value="Merhaba!"), \
-                mock.patch.object(node, "translate_en", return_value="Hello!"), \
-                mock.patch.object(node.machine_tts, "available", return_value=True), \
-                mock.patch.object(node.machine_tts, "speak", lambda text, play=True: said.append(text)):
-            code, body = self.post("/api/chat", {"text": "selam", "speak": True})
-            self.assertEqual(code, 200)
-            self.assertTrue(body["speak_queued"])
-            self.assertEqual(body["spoken"], "Hello!")
-            deadline = _time.time() + 3
-            while not said and _time.time() < deadline:
-                _time.sleep(0.02)
-        self.assertEqual(said, ["Hello!"])
-
-    def test_chat_wait_speaks_synchronously(self):
-        said = []
-        with mock.patch.object(node, "chat_answer", return_value="Merhaba!"), \
-                mock.patch.object(node, "translate_en", return_value="Hello!"), \
-                mock.patch.object(node.machine_tts, "available", return_value=True), \
-                mock.patch.object(node.machine_tts, "speak", lambda text, play=True: said.append(text)):
-            code, body = self.post("/api/chat", {"text": "selam", "wait": True})
-        self.assertEqual(code, 200)
-        self.assertTrue(body["speak_done"])
-        self.assertFalse(body["speak_queued"])
-        self.assertEqual(said, ["Hello!"])  # yanit dondugunde seslendirme bitmis olur
-        self.assertEqual(node.SPEAK_BUSY["n"], 0)
-
-    def test_speak_status_has_busy(self):
-        code, body = self.get("/api/speak")
-        self.assertEqual(code, 200)
-        self.assertIn("busy", body)
 
     def test_chat_stream_ndjson(self):
         with node.CHAT_LOCK:
             node.CHAT_HISTORY.clear()
         self.addCleanup(lambda: node.CHAT_HISTORY.clear())
-        with mock.patch.object(node, "llm_generate_stream", lambda *a, **k: iter(["Mer", "haba!"])), \
-                mock.patch.object(node.machine_tts, "available", return_value=False):
+        with mock.patch.object(node, "llm_generate_stream", lambda *a, **k: iter(["Mer", "haba!"])):
             code, raw = _raw(self.port, "/api/chat",
                              json.dumps({"text": "selam", "stream": True}).encode())
         self.assertEqual(code, 200)
@@ -352,22 +314,6 @@ class TestPostEndpoints(ApiBase):
         self.assertTrue(lines[-1]["done"])
         self.assertEqual(lines[-1]["answer"], "Merhaba!")
 
-    def test_first_sentence_only_spoken(self):
-        seen = []
-        with mock.patch.object(node, "chat_answer", return_value="Birinci cumle. Ikinci cumle."), \
-                mock.patch.object(node, "translate_en", lambda t, model=None: seen.append(t) or "First sentence."), \
-                mock.patch.object(node.machine_tts, "available", return_value=True), \
-                mock.patch.object(node.machine_tts, "speak", lambda text, play=True: None):
-            code, body = self.post("/api/chat", {"text": "selam", "wait": True})
-        self.assertEqual(code, 200)
-        self.assertEqual(seen, ["Birinci cumle."])  # yalnizca ilk cumle cevrilir
-        self.assertTrue(body["speak_done"])
-
-    def test_first_sentence_helper(self):
-        self.assertEqual(node._first_sentence("Bir. Iki."), "Bir.")
-        self.assertEqual(node._first_sentence("Noktasiz cumle"), "Noktasiz cumle")
-        self.assertEqual(node._first_sentence(""), "")
-        self.assertEqual(node._first_sentence(None), "")
 
     def test_chat_error_reported(self):
         with mock.patch.object(node, "chat_answer", side_effect=RuntimeError("ollama yok")):
@@ -375,30 +321,6 @@ class TestPostEndpoints(ApiBase):
         self.assertEqual(code, 400)
         self.assertFalse(body["ok"])
 
-    def test_speak_empty_text_rejected(self):
-        code, body = self.post("/api/speak", {})
-        self.assertEqual(code, 400)
-        self.assertIn("metin", body["error"])
-
-    def test_speak_unavailable(self):
-        with mock.patch.object(node.machine_tts, "available", return_value=False):
-            code, body = self.post("/api/speak", {"text": "merhaba"})
-        self.assertEqual(code, 200)
-        self.assertFalse(body["ok"])
-        self.assertFalse(body["available"])
-
-    def test_speak_queues_text(self):
-        import time as _time
-        calls = []
-        with mock.patch.object(node.machine_tts, "available", return_value=True), \
-                mock.patch.object(node.machine_tts, "speak", lambda text, play=True: calls.append(text)):
-            code, body = self.post("/api/speak", {"text": "merhaba"})
-            self.assertEqual(code, 200)
-            self.assertTrue(body["queued"])
-            deadline = _time.time() + 3
-            while not calls and _time.time() < deadline:
-                _time.sleep(0.02)
-        self.assertEqual(calls, ["merhaba"])
 
 
 class TestHandlerLockScope(unittest.TestCase):

@@ -23,6 +23,11 @@ class TestMemoryStore(unittest.TestCase):
         self.assertEqual(recs[0]["text"], "bir kayıt")
         self.assertEqual(recs[0]["kind"], "world")
 
+    def test_text_cap_4000(self):
+        rec = self.store.add("world", "t", "x" * 5000)
+        self.assertEqual(len(rec["text"]), 4000)
+        self.assertEqual(len(self.store.recent(1)[0]["text"]), 4000)
+
     def test_search_fts_and_reinforce(self):
         self.store.add("self", "adb", "telefon modeli Redmi")
         self.store.add("world", "web", "hava durumu yagmurlu")

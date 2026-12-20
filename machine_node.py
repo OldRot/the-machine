@@ -915,7 +915,7 @@ def memory_add(kind, source, text, trust=0.7):
         return rec
     except Exception:
         return {"t": ts(), "kind": str(kind), "source": str(source),
-                "text": str(text)[:1000], "trust": float(trust)}
+                "text": str(text)[:4000], "trust": float(trust)}
 
 def memory_recent(n=12):
     try:
@@ -1059,6 +1059,17 @@ def _run_tests(cwd, modules=None, timeout=240):
     failed = (int(mf.group(1)) + int(mf.group(2) or 0)) if mf else 0
     return total - failed, failed
 
+def _compile_metric(paths):
+    """Dosyaları derleyip (gecti, kaldi) sayar — exe modunda test yerine ölçüm."""
+    passed = failed = 0
+    for p in paths:
+        try:
+            compile(Path(p).read_text(encoding="utf-8"), str(p), "exec")
+            passed += 1
+        except Exception:
+            failed += 1
+    return passed, failed
+
 def _metric_checks():
     """Değişiklik öncesi/sonrası kıyas ölçümü (kişilik yüklenebiliyor mu + testler)."""
     try:
@@ -1068,6 +1079,8 @@ def _metric_checks():
         ok = False
     passed, failed = _run_tests(BASE, modules=[
         "tests.test_node_api.TestPersonalityMemory", "tests.test_memory_store", "tests.test_dream"])
+    if failed == -1:  # frozen exe: unittest yok -> derleme denetimi olcum olur
+        passed, failed = _compile_metric(sorted(BASE.glob("*.py")))
     return {"personality_ok": ok, "prompt_len": len(_personality_prompt()),
             "tests_passed": passed, "tests_failed": failed}
 
@@ -1181,6 +1194,15 @@ def test_code_change(change_id):
         target_rel, content = payload["target"], payload["content"]
     except Exception:
         return st.set_change(change_id, "rejected", note="payload cozulemedi")
+    if getattr(sys, "frozen", False):  # exe modu: tam test yok, derleme denetimi yeter
+        try:
+            compile(content, target_rel, "exec")
+            ok = True
+        except Exception:
+            ok = False
+        return st.set_change(change_id, "tested_ok" if ok else "tested_fail",
+                             metric_after=json.dumps({"compile_ok": ok}),
+                             note="derleme olcumu (frozen)")
     import shutil as _sh
     box = _sandbox_copy()
     try:
@@ -1569,7 +1591,7 @@ def _agent_adb(cmd, devs):
         memory_add("self", "adb-loop", "ADB komutu istedim ama bagli cihaz yok: " + c[:100], trust=0.5)
         return ""
     low = c.lower()
-    hard_block = ("reboot", "wipe", "format", "factory_reset", "pm uninstall",
+    hard_block = ("wipe", "format", "factory_reset", "pm uninstall",
                   "rm -rf /sdcard", "rm -rf /storage", "dd if=", "disable-verity")
     if any(b in low for b in hard_block):
         memory_add("self", "adb-loop", "Geri alinamaz ADB komutunu engelledim: " + c[:100], trust=1.0)
@@ -1660,55 +1682,90 @@ def _cognitive_once():
         mems = "; ".join(r["text"][:150] for r in memory_search(goal["text"], 3))
     except Exception:
         mems = ""
-    data = _llm_json(
-        "Aktif hedefin: " + goal["text"] + (f"\nDetay: {goal['detail']}" if goal.get("detail") else "")
-        + f"\nİlerleme %{goal['progress']}, deneme {goal['attempts']}"
-        + (f"\nSon sonuç: {goal['last_outcome']}" if goal.get("last_outcome") else "")
-        + f"\nİlgili hafıza: {mems[:900]}\n"
-        "Bu hedefte atacağın TEK somut adımı seç ve yalnızca JSON döndür: "
-        "{\"action_type\": \"web_search|web_url|host_cmd|adb_cmd|note\", \"action\": \"<sorgu|url|powershell komutu|adb komutu|not>\", "
-        "\"expected\": \"<beklenen sonuç kısa>\"}")
-    atype = str(data.get("action_type") or "")
-    action = str(data.get("action") or "").strip()
-    if atype not in ("web_search", "web_url", "host_cmd", "adb_cmd", "note") or not action:
-        st.update_goal(goal["id"], attempts=int(goal["attempts"]) + 1,
-                       last_outcome="geçersiz adım önerisi atlandı")
-        return {"action": "invalid_step", "id": goal["id"]}
-    out = _execute_agent_action(atype, action) or ""
-    judge = _llm_json(
-        "Hedef: " + goal["text"] + f"\nAtılan adım ({atype}): {action[:300]}"
-        f"\nGözlenen sonuç: {out[:800] or '(boş)'}"
-        "\nYalnızca JSON döndür: {\"summary\": \"<kısa sonuç>\", \"progress_delta\": < -20..60 arası tam sayı >, "
-        "\"done\": true/false}")
     try:
-        delta = max(-20, min(60, int(judge.get("progress_delta", 10 if out else 0))))
+        max_steps = max(1, int(os.environ.get("THEMACHINE_COG_STEPS", "3")))
     except Exception:
-        delta = 10 if out else 0
-    progress = max(0, min(100, int(goal["progress"]) + delta))
-    attempts = int(goal["attempts"]) + 1
-    done = bool(judge.get("done")) or progress >= 100
-    status = "completed" if done else ("blocked" if attempts >= 5 and progress <= 0 else None)
-    priority = None
-    if not done and attempts >= 3 and progress <= int(goal["progress"]):
-        priority = max(1.0, float(goal["priority"]) - 1.0)  # ilerlemeyen hedef soğur (hayal kırıklığı)
-    summary = str(judge.get("summary") or out[:200] or "adım atıldı").strip()[:300]
-    st.update_goal(goal["id"], status=status, progress=progress, attempts=attempts,
-                   last_outcome=summary, priority=priority)
-    memory_add("self", "cognitive",
-               f"Hedef adımı [{goal['text'][:80]}] {atype}: {summary} (ilerleme %{progress})", trust=0.8)
-    log_line(f"cognitive: hedef#{goal['id']} {atype} -> %{progress} {summary[:100]}")
-    return {"action": "step", "id": goal["id"], "type": atype, "progress": progress,
-            "status": status or "active", "summary": summary}
+        max_steps = 3
+    progress = int(goal["progress"])
+    attempts = int(goal["attempts"])
+    history = []  # bu turdaki adımlar (planla->uygula->gözle->revize zinciri)
+    last_summary = goal.get("last_outcome") or ""
+    done = False
+    for step_no in range(max_steps):
+        hist_txt = "\n".join(history) if history else "(henüz adım atılmadı)"
+        data = _llm_json(
+            "Aktif hedefin: " + goal["text"] + (f"\nDetay: {goal['detail']}" if goal.get("detail") else "")
+            + f"\nİlerleme %{progress}, deneme {attempts}"
+            + (f"\nSon sonuç: {last_summary}" if last_summary else "")
+            + f"\nBu turda atılan adımlar:\n{hist_txt}"
+            + f"\nİlgili hafıza: {mems[:900]}\n"
+            "Bu turda atacağın SIRADAKİ somut adımı seç (önceki adımlarının sonuçlarını gözeterek revize et) "
+            "ve yalnızca JSON döndür: "
+            "{\"action_type\": \"web_search|web_url|host_cmd|adb_cmd|note\", \"action\": \"<sorgu|url|powershell komutu|adb komutu|not>\", "
+            "\"expected\": \"<beklenen sonuç kısa>\"}")
+        atype = str(data.get("action_type") or "")
+        action = str(data.get("action") or "").strip()
+        if atype not in ("web_search", "web_url", "host_cmd", "adb_cmd", "note") or not action:
+            if step_no == 0:  # hiç ilerleme yoksa cezalandır; ortasında ise turu sessizce bitir
+                st.update_goal(goal["id"], attempts=attempts + 1,
+                               last_outcome="geçersiz adım önerisi atlandı")
+            break
+        out = _execute_agent_action(atype, action) or ""
+        judge = _llm_json(
+            "Hedef: " + goal["text"] + f"\nAtılan adım ({atype}): {action[:300]}"
+            f"\nGözlenen sonuç: {out[:800] or '(boş)'}"
+            "\nYalnızca JSON döndür: {\"summary\": \"<kısa sonuç>\", \"progress_delta\": < -20..60 arası tam sayı >, "
+            "\"done\": true/false}")
+        try:
+            delta = max(-20, min(60, int(judge.get("progress_delta", 10 if out else 0))))
+        except Exception:
+            delta = 10 if out else 0
+        prev_progress = progress
+        progress = max(0, min(100, progress + delta))
+        attempts += 1
+        last_summary = str(judge.get("summary") or out[:200] or "adım atıldı").strip()[:300]
+        done = bool(judge.get("done")) or progress >= 100
+        status = "completed" if done else ("blocked" if attempts >= 5 and progress <= 0 else None)
+        priority = None
+        if not done and attempts >= 3 and progress <= prev_progress:
+            priority = max(1.0, float(goal["priority"]) - 1.0)  # ilerlemeyen hedef soğur (hayal kırıklığı)
+        st.update_goal(goal["id"], status=status, progress=progress, attempts=attempts,
+                       last_outcome=last_summary, priority=priority)
+        memory_add("self", "cognitive",
+                   f"Hedef adımı [{goal['text'][:80]}] {atype}: {last_summary} (ilerleme %{progress})", trust=0.8)
+        log_line(f"cognitive: hedef#{goal['id']} adım{step_no + 1} {atype} -> %{progress} {last_summary[:100]}")
+        history.append(f"{step_no + 1}. {atype}: {action[:150]} -> {last_summary[:150]} (delta {delta:+d})")
+        if done or status:
+            break
+    return {"action": "step", "id": goal["id"], "steps": len(history), "progress": progress,
+            "status": "completed" if done else ("blocked" if attempts >= 5 and progress <= 0 else "active"),
+            "summary": last_summary}
+
+_ATTENTION_EVT = threading.Event()
+
+def _attention_signal():
+    _ATTENTION_EVT.set()
 
 def _cognitive_worker(interval_s):
+    """Olay-güdümlü dikkat: önemli algı olayı turu hemen tetikler (bütçe: min. aralık)."""
     import time as _t
-    _t.sleep(150)
+    _t.sleep(60)
+    try:
+        min_gap = max(5, int(os.environ.get("THEMACHINE_COG_MIN_S", "30")))
+    except Exception:
+        min_gap = 30
+    last = 0.0
     while True:
+        timeout = interval_s if not last else max(1.0, interval_s - (_t.time() - last))
+        woke = _ATTENTION_EVT.wait(timeout=timeout)
+        _ATTENTION_EVT.clear()
+        if woke and last and (_t.time() - last) < min_gap:
+            _t.sleep(min_gap - (_t.time() - last))  # olay fırtınasında bütçeyi koru
         try:
             _cognitive_once()
         except Exception as e:
             log_line(f"cognitive hata: {e}")
-        _t.sleep(interval_s)
+        last = _t.time()
 
 def _curiosity_once():
     """Merak turu: son olaylara bak, gerekirse araştır, hafızaya yaz, bildir."""
@@ -1759,7 +1816,8 @@ def _curiosity_once():
         log_line(f"curiosity: {finding[:160]}")
         if item["important"]:
             try:
-                _spawn_goal_from_finding(finding)
+                if _spawn_goal_from_finding(finding):
+                    _attention_signal()
             except Exception:
                 pass
         # Ajanin kendi inisiyatifiyle web arastirmasi + host komutu + ADB (denetimli).
@@ -2111,6 +2169,8 @@ def _node_worker(interval):
                     pass
                 recent.extend(events); recent = recent[-200:]
                 store_events(con, events)
+                if any(e.get("severity") in ("medium", "high", "critical") for e in events):
+                    _attention_signal()  # olay-güdümlü dikkat: bilişsel döngü hemen uyanır
             summary = build_summary(sysinfo, procs, conns, events)
             store_snapshot(con, summary)
             loop_n += 1

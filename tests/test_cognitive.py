@@ -50,6 +50,28 @@ class TestCognitiveCycle(unittest.TestCase):
         joined = "\n".join(r["text"] for r in node.memory_recent(20))
         self.assertIn("Hedef adımı", joined)
 
+    def test_multi_step_deliberation(self):
+        st = node._mem_store()
+        g = st.add_goal("iki adimli hedef", priority=8)
+        seq = iter([
+            '{"action_type": "note", "action": "birinci adim", "expected": "x"}',
+            '{"summary": "adim1 bitti", "progress_delta": 30, "done": false}',
+            '{"action_type": "note", "action": "ikinci adim", "expected": "y"}',
+            '{"summary": "adim2 bitti", "progress_delta": 40, "done": true}',
+        ])
+        with mock.patch.object(node, "llm_generate", lambda prompt, timeout=120: next(seq)):
+            out = node._cognitive_once()
+        self.assertEqual(out["steps"], 2)
+        self.assertEqual(out["status"], "completed")
+        self.assertEqual(st.get_goal(g["id"])["attempts"], 2)
+        self.assertEqual(st.get_goal(g["id"])["progress"], 70)
+
+    def test_attention_signal(self):
+        node._ATTENTION_EVT.clear()
+        node._attention_signal()
+        self.assertTrue(node._ATTENTION_EVT.is_set())
+        node._ATTENTION_EVT.clear()
+
     def test_done_completes_goal(self):
         st = node._mem_store()
         g = st.add_goal("kisa bir hedef", priority=9)

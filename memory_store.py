@@ -159,7 +159,7 @@ class MemoryStore:
                     except Exception:
                         continue
                     self._add_locked(con, r.get("kind", "world"), r.get("source", "jsonl"),
-                                     str(r.get("text", ""))[:1000], float(r.get("trust", 0.7)),
+                                     str(r.get("text", ""))[:4000], float(r.get("trust", 0.7)),
                                      t=str(r.get("t", "")) or None)
                     added += 1
                 con.execute("INSERT INTO meta(k,v) VALUES('migrated_jsonl_lines',?) "
@@ -178,13 +178,13 @@ class MemoryStore:
         cur = con.execute(
             "INSERT INTO memories(t,kind,source,text,trust,salience,hash,prev_hash) "
             "VALUES(?,?,?,?,?,?,?,?)",
-            (t, str(kind), str(source), str(text)[:1000], float(trust),
+            (t, str(kind), str(source), str(text)[:4000], float(trust),
              _salience(kind, trust), h, prev))
         con.execute("INSERT INTO meta(k,v) VALUES('last_hash',?) "
                     "ON CONFLICT(k) DO UPDATE SET v=excluded.v", (h,))
         self._link_entities_locked(con, cur.lastrowid, str(text))
         return {"id": cur.lastrowid, "t": t, "kind": str(kind), "source": str(source),
-                "text": str(text)[:1000], "trust": float(trust),
+                "text": str(text)[:4000], "trust": float(trust),
                 "salience": _salience(kind, trust), "uses": 0, "last_used": None, "valid": 1}
 
     def add(self, kind, source, text, trust=0.7, t=None):
@@ -662,3 +662,4 @@ class MemoryStore:
             return [(r["role"], r["text"]) for r in reversed(rows)]
         finally:
             con.close()
+

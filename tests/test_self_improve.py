@@ -121,6 +121,13 @@ class TestCodeChangeSandbox(unittest.TestCase):
         self.assertEqual(out2["status"], "tested_fail")
         self.assertEqual((self.base / "sample.py").read_text(encoding="utf-8"), "X = 1\n")
 
+    def test_frozen_compile_gate(self):
+        good = node.propose_code_change("sample.py", "X = 5\n", "derlenebilir icerik")
+        bad = node.propose_code_change("sample.py", "def bozuk(:\n", "bozuk sozdizimi")
+        with mock.patch.object(node.sys, "frozen", True, create=True):
+            self.assertEqual(node.test_code_change(good["id"])["status"], "tested_ok")
+            self.assertEqual(node.test_code_change(bad["id"])["status"], "tested_fail")
+
     def test_invalid_target_rejected(self):
         rec = node.propose_code_change("../disari.py", "X=1\n", "kacis")
         self.assertEqual(rec["status"], "rejected")

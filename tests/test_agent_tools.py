@@ -43,6 +43,28 @@ class TestHostRun(unittest.TestCase):
             self.assertEqual(rec["cmd"], "echo merhaba-ajan")
 
 
+class TestAdbGate(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        p = mock.patch.object(node, "MEMORY_PATH", Path(self._tmp.name) / "memory.jsonl")
+        p.start()
+        self.addCleanup(p.stop)
+        pe = mock.patch.object(node, "embed_text", return_value=None)
+        pe.start()
+        self.addCleanup(pe.stop)
+
+    def test_reboot_allowed_wipe_blocked(self):
+        with mock.patch.object(node, "_adb_run", return_value=(0, "rebooting")) as mr, \
+                mock.patch.object(node, "_adb_audit", lambda *a, **k: None):
+            out = node._agent_adb("reboot", ["dev1"])
+            self.assertEqual(out, "rebooting")
+            mr.assert_called_once()
+            out2 = node._agent_adb("wipe data", ["dev1"])
+            self.assertEqual(out2, "")
+            mr.assert_called_once()  # ikinci cagri yapilmadi
+
+
 class TestCuriosityTools(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()

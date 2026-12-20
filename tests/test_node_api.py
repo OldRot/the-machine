@@ -576,23 +576,45 @@ class TestChatHistory(unittest.TestCase):
             self.assertLessEqual(len(node.CHAT_HISTORY), node.CHAT_HISTORY_MAX)
 
 
-class TestLocalOnlyChat(unittest.TestCase):
-    """Bulut kaldirildi: sohbet yalnizca yerel Ollama kullanir."""
+class TestCloudBackendRestored(unittest.TestCase):
+    """Inferway (OpenAI uyumlu) geri eklendi: config okuma + dispatch."""
 
-    def test_no_cloud_backend_functions(self):
-        self.assertFalse(hasattr(node, "openai_generate"))
-        self.assertFalse(hasattr(node, "openai_generate_stream"))
+    def test_openai_functions_exist(self):
+        self.assertTrue(hasattr(node, "openai_generate"))
+        self.assertTrue(hasattr(node, "openai_generate_stream"))
 
-    def test_cfg_is_local_only(self):
-        cfg = node._chat_cfg()
+    def test_cfg_reads_local_file(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "chat_config.local.json"
+            p.write_text(json.dumps({"backend": "openai", "base_url": "http://x/v1",
+                                     "model": "m1", "api_key": "k"}), encoding="utf-8")
+            with mock.patch.object(node, "BASE", Path(d)), \
+                    mock.patch.dict(os.environ, {}, clear=True):
+                cfg = node._chat_cfg()
+        self.assertEqual((cfg["backend"], cfg["model"], cfg["api_key"]), ("openai", "m1", "k"))
+
+    def test_default_backend_ollama_without_config(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(node, "BASE", Path(d)), \
+                mock.patch.dict(os.environ, {}, clear=True):
+            cfg = node._chat_cfg()
         self.assertEqual(cfg["backend"], "ollama")
-        self.assertNotIn("api_key", cfg)
-        self.assertNotIn("base_url", cfg)
 
-    def test_llm_uses_ollama(self):
-        with mock.patch.object(node, "ollama_generate", return_value="yerel") as m:
+    def test_llm_dispatch_openai(self):
+        cfg = {"backend": "openai", "base_url": "http://x/v1", "model": "m1", "api_key": "k"}
+        with mock.patch.object(node, "_chat_cfg", lambda: dict(cfg)), \
+                mock.patch.object(node, "openai_generate", return_value="bulut") as m:
+            self.assertEqual(node.llm_generate("selam"), "bulut")
+            self.assertTrue(m.called)
+
+    def test_llm_dispatch_ollama(self):
+        cfg = {"backend": "ollama", "base_url": "", "model": "llama3.1:latest", "api_key": ""}
+        with mock.patch.object(node, "_chat_cfg", lambda: dict(cfg)), \
+                mock.patch.object(node, "ollama_generate", return_value="yerel") as m:
             self.assertEqual(node.llm_generate("selam"), "yerel")
-            self.assertEqual(m.call_args.kwargs["model"], node.CHAT_MODEL)
+            self.assertEqual(m.call_args.kwargs["model"], "llama3.1:latest")
 
 
 

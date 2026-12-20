@@ -693,7 +693,8 @@ class TestAdbTool(unittest.TestCase):
                 return 0, "ser1\tdevice"
             return 0, "VAR"
 
-        with mock.patch.object(node, "_adb_run", fake_run):
+        with mock.patch.object(node, "_adb_run", fake_run), \
+                mock.patch.object(node, "_clone_stamp", lambda: 0.0):
             done, info = node._adb_clone_once()
         self.assertFalse(done)
         self.assertIn("zaten", info)

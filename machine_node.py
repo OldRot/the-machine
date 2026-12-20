@@ -1024,7 +1024,7 @@ def _adb_exchange_once():
         # telefon tarafinda yaniti uret (cihaz bilgisiyle)
         cmd = (f"sh -c 'printf \"telefon %s sdk %s %s\\n\" "
                f"\"$(getprop ro.product.model)\" \"$(getprop ro.build.version.sdk)\" "
-               f"\"$(date +%%H:%%M:%%S)\" >> {EXCHANGE_DIR}/{EXCHANGE_FILE}'")
+               f"\"$(date)\" >> {EXCHANGE_DIR}/{EXCHANGE_FILE}'")
         rc, out = _adb_run(["-s", serial, "shell", cmd], timeout=60)
         if rc != 0:
             _adb_audit("exchange-write-fail", out)

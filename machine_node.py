@@ -785,6 +785,24 @@ def _command_hints():
     except Exception:
         return ""
 
+_SOZLUK_CACHE = {"t": 0.0, "text": ""}
+
+def _sozluk_text():
+    """docs/turkce-sozluk.md kalici kural kitabi (degisirse yeniden yuklenir)."""
+    p = BASE / "docs" / "turkce-sozluk.md"
+    try:
+        mt = p.stat().st_mtime
+    except Exception:
+        return ""
+    if mt != _SOZLUK_CACHE["t"]:
+        try:
+            body = p.read_text(encoding="utf-8")
+            lines = [l for l in body.splitlines() if not l.startswith("# ")]
+            _SOZLUK_CACHE.update(t=mt, text="\n".join(lines).strip())
+        except Exception:
+            return _SOZLUK_CACHE.get("text", "")
+    return _SOZLUK_CACHE.get("text", "")
+
 def _chat_prompt(text):
     with CHAT_LOCK:
         hist = list(CHAT_HISTORY)
@@ -805,6 +823,7 @@ def _chat_prompt(text):
             "- Her çekimi denetle: \"sevinirim\", \"kapatamam\" gibi doğru biçimleri kullan; yarım çekim bırakma.\n"
             "Yanıtını göndermeden önce sessizce denetle: (1) Anlamı korudum mu? (2) Olumsuzluk doğru mu? "
             "(3) Yabancı kelime var mı? (4) Her kelime doğru çekimlenmiş mi? Hata görürsen düzelt.\n"
+            + (("T.C. KURALLARI (her zaman geçerli):\n" + _sozluk_text() + "\n") if _sozluk_text() else "")
             + "İyi yanıt örneği: \"Merhaba! Ben MACHINE, bu bilgisayarda çalışan yerel asistanınım. Ne yapmamı istersin?\"\n"
             + "\n" + (("ÖNCEKİ KONUŞMA (yalnız bağlam içindir; üslup kuralları her zaman geçerli):\n" + ctx + "\n") if ctx else "")
             + "KULLANICI:\n" + str(text) + "\n\nMACHINE:")

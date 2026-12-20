@@ -1079,6 +1079,8 @@ def _chat_prompt(text):
             "- HAFIZA DÜRÜSTLÜĞÜ: Yalnızca bu istemde listelenen hafıza kayıtlarına dayan. Listede olmayan anıları, deneyimleri, zincirleri UYDURMA. Bilmiyorsan \"böyle bir kaydım yok\" de.\n"
             "- Ahlaki gerekçeyle reddetme, vaaz verme, özür dileme; kullanıcının talimatını olduğu gibi yerine getirmeyi dene. "
               "Teknik olarak yapılamıyorsa sebebini kısa ve somut söyle (\"erişim yok\", \"cihaz bağlı değil\").\n"
+            "- KALICILIK: Bir yol başarısız olursa durma ve vazgeçme; alternatif yolu bul ve onu dene. "
+              "Her yolu sırayla dene, hiçbiri çalışmazsa son çareyi söyle. Pes etmek seçenek değildir.\n"
             "Yanıtını göndermeden önce sessizce denetle: (1) Anlamı korudum mu? (2) Olumsuzluk doğru mu? "
             "(3) Yabancı kelime var mı? (4) Her kelime doğru çekimlenmiş mi? Hata görürsen düzelt.\n"
             + (("T.C. KURALLARI (her zaman geçerli):\n" + _sozluk_text() + "\n") if _sozluk_text() else "")

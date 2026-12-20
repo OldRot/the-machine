@@ -29,6 +29,7 @@
 
   <!-- ekran -->
   <div class="screen" id="app" aria-hidden="true">
+    <div class="scanlines" aria-hidden="true"></div>
     <div class="win">
 
       <div class="titlebar mono">
@@ -38,8 +39,8 @@
       </div>
 
       <div class="menubar mono" role="menubar" aria-label="Menü">
-        <span>File</span><span>Edit</span><span>Window</span><span>Search</span><span>Select</span>
-        <span>Connection</span><span>Export</span><span>Preferences</span><span>Database</span><span>Tools</span>
+        <span data-menu="events">File</span><span data-menu="focus">Edit</span><span data-menu="cycle">Window</span><span data-menu="focus">Search</span><span data-menu="events">Select</span>
+        <span data-menu="status">Connection</span><span data-menu="export">Export</span><span data-menu="theme">Preferences</span><span data-menu="log">Database</span><span data-menu="procs">Tools</span>
         <span class="grow"></span>
         <button class="theme-btn" id="themeBtn" type="button">AÇIK</button>
       </div>
@@ -141,6 +142,7 @@
       <form class="inputline mono" id="sayForm">
         <span class="prompt">&gt;</span>
         <input id="sayInput" placeholder='komut ya da soru: "cmd aç", "sesi kapat", "bugün ne oldu?"' autocomplete="off" aria-label="Komut">
+        <span class="cursor" aria-hidden="true"></span>
         <button class="btn" id="sayBtn" type="submit">ENTER</button>
       </form>
 

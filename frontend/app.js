@@ -159,6 +159,8 @@ function addEvent(severity, title, kind = '') {
   row.innerHTML = `<span class="t">${pad(t.getHours())}:${pad(t.getMinutes())}:${pad(t.getSeconds())}</span>` +
     `<span class="sev ${escapeHtml(severity)}">${escapeHtml(String(severity).toUpperCase())}</span><span class="m"></span>`;
   row.querySelector('.m').textContent = title;
+  row.title = title;
+  row.addEventListener('click', () => selectEvent(row));
   el.eventList.prepend(row);
   while (el.eventList.children.length > 80) el.eventList.lastChild.remove();
   applyFilter(row);
@@ -167,6 +169,37 @@ function addEvent(severity, title, kind = '') {
 }
 
 function escapeHtml(s) { return String(s ?? '').replace(/[<>&]/g, ''); }
+
+function selectEvent(row) {
+  document.querySelectorAll('#eventList .ev.sel').forEach((r) => r.classList.remove('sel'));
+  row.classList.add('sel');
+}
+
+// Menü öğeleri: görünüm/geçiş eylemleri
+const MENU_ACTIONS = {
+  events: () => showView('events'),
+  log: () => showView('log'),
+  procs: () => showView('procs'),
+  cycle: () => {
+    const order = ['events', 'procs', 'log'];
+    const cur = document.querySelector('.titem.active')?.dataset.view || 'events';
+    showView(order[(order.indexOf(cur) + 1) % order.length]);
+  },
+  focus: () => el.sayInput.focus(),
+  theme: () => el.themeBtn.click(),
+  status: () => addChat('info', 'bağlantı: 127.0.0.1:8798'),
+  export: () => {
+    const blob = new Blob([[...document.querySelectorAll('#eventList .ev')].map((r) => r.textContent.trim()).join('\n')], { type: 'text/plain' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'olay-akisi.txt';
+    a.click();
+    URL.revokeObjectURL(a.href);
+  },
+};
+document.querySelectorAll('[data-menu]').forEach((item) => {
+  item.addEventListener('click', () => { MENU_ACTIONS[item.dataset.menu]?.(); });
+});
 
 function applyFilter(row) {
   const f = el.kernelFilter.value;

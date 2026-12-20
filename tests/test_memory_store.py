@@ -1,4 +1,6 @@
+import datetime as dt
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -108,6 +110,41 @@ class TestMemoryStore(unittest.TestCase):
         self.store.add_message(sid, "assistant", "selam")
         self.assertEqual(self.store.recent_messages(4),
                          [("user", "merhaba"), ("assistant", "selam")])
+
+
+class TestGoalCooldown(unittest.TestCase):
+    """Anti-thrashing: goals column migration + cooldown filtering."""
+
+    def test_migration_adds_stall_columns(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "old.db"
+            con = sqlite3.connect(str(p))
+            con.execute("""CREATE TABLE goals(
+                id INTEGER PRIMARY KEY AUTOINCREMENT, t TEXT NOT NULL, text TEXT NOT NULL,
+                drive TEXT NOT NULL DEFAULT 'curiosity', detail TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'active', priority REAL NOT NULL DEFAULT 5.0,
+                progress INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
+                last_outcome TEXT, updated_t TEXT, parent_id INTEGER)""")
+            con.execute("INSERT INTO goals(t,text) VALUES('x','eski hedef')")
+            con.commit()
+            con.close()
+            st = MemoryStore(p)  # migration on open
+            g = st.get_goal(1)
+            self.assertEqual(g["stalls"], 0)
+            self.assertIsNone(g["cooldown_until"])
+
+    def test_active_goals_skips_cooldown(self):
+        with tempfile.TemporaryDirectory() as d:
+            st = MemoryStore(Path(d) / "m.db")
+            g1 = st.add_goal("soguyacak", priority=9)
+            g2 = st.add_goal("secilecek", priority=8)
+            future = (dt.datetime.now().astimezone() + dt.timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S %z")
+            st.update_goal(g1["id"], cooldown_until=future, stalls=3)
+            ids = [x["id"] for x in st.active_goals(5)]
+            self.assertNotIn(g1["id"], ids)   # cooldown'daki secime alinmaz
+            self.assertIn(g2["id"], ids)
+            st.update_goal(g2["id"], stalls=2)
+            self.assertEqual(st.get_goal(g2["id"])["stalls"], 2)
 
 
 if __name__ == "__main__":

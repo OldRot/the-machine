@@ -1,3 +1,4 @@
+import datetime as dt
 import json
 import tempfile
 import unittest
@@ -112,6 +113,57 @@ class TestCognitiveCycle(unittest.TestCase):
             node._curiosity_once()
         goals = node._mem_store().active_goals(5)
         self.assertTrue(any("onemli acik" in g["text"] for g in goals))
+
+
+class TestStallCooldown(unittest.TestCase):
+    """Anti-thrashing: üst üste ilerlemesiz tur -> hedef cooldown -> secim disi (GPU/LLM koruma)."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        p = mock.patch.object(node, "MEMORY_PATH", Path(self._tmp.name) / "memory.jsonl")
+        p.start()
+        self.addCleanup(p.stop)
+        pe = mock.patch.object(node, "embed_text", return_value=None)
+        pe.start()
+        self.addCleanup(pe.stop)
+        node._reset_goal_budget()
+        self.addCleanup(node._reset_goal_budget)
+
+    def test_invalid_steps_trigger_cooldown(self):
+        st = node._mem_store()
+        g = st.add_goal("donguye giren hayal hedef", priority=8)
+        bad = '{"action_type": "bogus", "action": ""}'  # gecersiz adim = ilerlemesiz tur
+        for _ in range(3):
+            with mock.patch.object(node, "llm_generate", return_value=bad):
+                node._cognitive_once()
+        after = st.get_goal(g["id"])
+        self.assertEqual(after["attempts"], 3)
+        self.assertIsNotNone(after["cooldown_until"])  # cooldown basildi
+        self.assertEqual(after["stalls"], 0)           # sayac sifirlandi
+        self.assertNotIn(g["id"], [x["id"] for x in st.active_goals(5)])
+
+    def test_progress_resets_stalls(self):
+        st = node._mem_store()
+        g = st.add_goal("ilerleyen hedef", priority=8)
+        bad = '{"action_type": "bogus", "action": ""}'
+        good_step = '{"action_type": "note", "action": "adim", "expected": "x"}'
+        good_judge = '{"summary": "isledi", "progress_delta": 10, "done": false}'
+        with mock.patch.object(node, "llm_generate", return_value=bad):
+            node._cognitive_once()   # stall 1
+        with mock.patch.object(node, "llm_generate", side_effect=[good_step, good_judge]):
+            node._cognitive_once()   # ilerleme -> stall 0
+        after = st.get_goal(g["id"])
+        self.assertEqual(after["stalls"], 0)
+        self.assertIsNone(after["cooldown_until"])
+        self.assertIn(g["id"], [x["id"] for x in st.active_goals(5)])
+
+    def test_cooldown_expires(self):
+        st = node._mem_store()
+        g = st.add_goal("eski soguyan hedef", priority=8)
+        past = (dt.datetime.now().astimezone() - dt.timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S %z")
+        st.update_goal(g["id"], cooldown_until=past)
+        self.assertIn(g["id"], [x["id"] for x in st.active_goals(5)])  # vadesi gecti: geri döner
 
 
 if __name__ == "__main__":

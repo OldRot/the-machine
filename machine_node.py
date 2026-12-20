@@ -739,12 +739,16 @@ def llm_generate(prompt, timeout=120):
     cfg = _chat_cfg()
     if cfg["backend"] == "openai":
         try:
-            return openai_generate(prompt, timeout=timeout)
+            out = openai_generate(prompt, timeout=timeout)
+            NODE_STATE["cloud_down_until"] = 0  # bulut sağ kaldı: normal mod
+            return out
         except urllib.error.HTTPError as e:
             if e.code not in _CLOUD_FALLBACK_CODES:
                 raise
+            NODE_STATE["cloud_down_until"] = time.time() + 900  # 15 dk degraded mod (ısı/dolaşım koruması)
             log_line(f"chat: bulut HTTP {e.code} -> yerel {CHAT_MODEL} yedegine dustum")
         except urllib.error.URLError as e:
+            NODE_STATE["cloud_down_until"] = time.time() + 900
             log_line(f"chat: bulut erisilemiyor ({e.reason}) -> yerel {CHAT_MODEL} yedegine dustum")
         return ollama_generate(prompt, model=CHAT_MODEL, timeout=timeout)
     return ollama_generate(prompt, model=cfg["model"], timeout=timeout)
@@ -2063,6 +2067,38 @@ def _llm_json(prompt):
     except Exception:
         return {}
 
+# ---------------- anti-thrashing: tekrarlayan ilerlemesiz tur -> hedef soğutması ----------------
+# Bir hedef üst üste _STALL_LIMIT tur ilerlemesiz kalırsa _STALL_COOLDOWN_MIN dakika seçime alınmaz.
+# Böylece döngüye giren hayal hedefleri GPU/LLM'yı her tur ısıtmak yerine bekletilir.
+_STALL_LIMIT = 3
+_STALL_COOLDOWN_MIN = 30
+
+def _stall_fields(goal, stalled):
+    """(stalls, cooldown_until) hesaplar. stalled=True ise sayaç artar;
+    eşiğe ulaşırsa cooldown basılır ve sayaç sıfırlanır. İlerleme varsa sayaç sıfırlanır."""
+    try:
+        prev = int(goal.get("stalls") or 0)
+    except Exception:
+        prev = 0
+    if not stalled:
+        return 0, None
+    s = prev + 1
+    if s >= _STALL_LIMIT:
+        cd = (now() + dt.timedelta(minutes=_STALL_COOLDOWN_MIN)).strftime("%Y-%m-%d %H:%M:%S %z")
+        return 0, cd
+    return s, None
+
+def _log_cooldown(goal):
+    log_line(f"cognitive: hedef#{goal['id']} {_STALL_COOLDOWN_MIN}dk soğutuldum — "
+             f"üst üste {_STALL_LIMIT} tur ilerlemesiz deneme (anti-thrashing)")
+    try:
+        memory_add("self", "cognitive",
+                   f"Hedef #{goal['id']} {_STALL_COOLDOWN_MIN} dakika soğutuluyor: "
+                   f"üst üste {_STALL_LIMIT} tur ilerlemesiz deneme. Döngüye girmek yerine bekleyeceğim.",
+                   trust=0.8)
+    except Exception:
+        pass
+
 def _cognitive_once():
     """Hedef sürücülü tur: hedef seç -> tek somut adım at -> sonucu ölç -> hedefi güncelle."""
     st = _mem_store()
@@ -2139,8 +2175,12 @@ def _cognitive_once():
         action = str(data.get("action") or "").strip()
         if atype not in ("web_search", "web_url", "host_cmd", "adb_cmd", "skill", "note") or not action:
             if step_no == 0:  # hiç ilerleme yoksa cezalandır; ortasında ise turu sessizce bitir
+                s, cd = _stall_fields(goal, True)  # geçersiz adım = ilerlemesiz tur
                 st.update_goal(goal["id"], attempts=attempts + 1,
-                               last_outcome="geçersiz adım önerisi atlandı")
+                               last_outcome="geçersiz adım önerisi atlandı",
+                               stalls=s, cooldown_until=cd)
+                if cd:
+                    _log_cooldown(goal)
             break
         pred_id = None
         try:
@@ -2176,8 +2216,11 @@ def _cognitive_once():
                 st.resolve_prediction(pred_id, delta >= 0, last_summary)
             except Exception:
                 pass
+        s, cd = _stall_fields(goal, delta <= 0)  # ilerlemesiz/adım düşürücü tur sayacı
         st.update_goal(goal["id"], status=status, progress=progress, attempts=attempts,
-                       last_outcome=last_summary, priority=priority)
+                       last_outcome=last_summary, priority=priority, stalls=s, cooldown_until=cd)
+        if cd:
+            _log_cooldown(goal)
         memory_add("self", "cognitive",
                    f"Hedef adımı [{goal['text'][:80]}] {atype}: {last_summary} (ilerleme %{progress})", trust=0.8)
         log_line(f"cognitive: hedef#{goal['id']} adım{step_no + 1} {atype} -> %{progress} {last_summary[:100]}")
@@ -2300,15 +2343,20 @@ def _core_worker(interval_s):
         woke = _ATTENTION_EVT.wait(timeout=10)
         _ATTENTION_EVT.clear()
         now = _t.time()
+        # degraded mod: bulut 429/erişilemezken yerel modelle her tur ısıtmak yerine
+        # çekirdek ritmini 3x yavaşlat (organ vadeleri değişmez; sohbet etkilenmez).
+        degraded = now < float(NODE_STATE.get("cloud_down_until") or 0)
+        eff_interval = interval_s * 3 if degraded else interval_s
+        eff_min_gap = min_gap * 3 if degraded else min_gap
         organs = set()
         if now - last_run["curiosity"] >= curiosity_every:
             organs.add("curiosity")
         if now - last_run["dream"] >= dream_every:
             organs.add("dream")
-        if not woke and not organs and (now - last_core) < max(30, int(interval_s)):
+        if not woke and not organs and (now - last_core) < max(30, int(eff_interval)):
             continue
-        if woke and last_core and (now - last_core) < min_gap and not organs:
-            _t.sleep(min_gap - (now - last_core))  # olay fırtınasında bütçeyi koru
+        if woke and last_core and (now - last_core) < eff_min_gap and not organs:
+            _t.sleep(eff_min_gap - (now - last_core))  # olay fırtınasında bütçeyi koru
         try:
             _core_once(organs)
         except Exception as e:

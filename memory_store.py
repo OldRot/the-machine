@@ -49,7 +49,8 @@ CREATE TABLE IF NOT EXISTS goals(
   drive TEXT NOT NULL DEFAULT 'curiosity', detail TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'active', priority REAL NOT NULL DEFAULT 5.0,
   progress INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
-  last_outcome TEXT, updated_t TEXT, parent_id INTEGER);
+  last_outcome TEXT, updated_t TEXT, parent_id INTEGER,
+  cooldown_until TEXT, stalls INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS percepts(
   id INTEGER PRIMARY KEY AUTOINCREMENT, t TEXT NOT NULL, source TEXT NOT NULL,
   text TEXT NOT NULL, consumed INTEGER NOT NULL DEFAULT 0);
@@ -144,6 +145,10 @@ class MemoryStore:
                 gcols = [r[1] for r in con.execute("PRAGMA table_info(goals)")]
                 if gcols and "parent_id" not in gcols:
                     con.execute("ALTER TABLE goals ADD COLUMN parent_id INTEGER")
+                if gcols and "cooldown_until" not in gcols:  # anti-thrashing gocü
+                    con.execute("ALTER TABLE goals ADD COLUMN cooldown_until TEXT")
+                if gcols and "stalls" not in gcols:
+                    con.execute("ALTER TABLE goals ADD COLUMN stalls INTEGER NOT NULL DEFAULT 0")
                 con.commit()
             finally:
                 con.close()
@@ -611,7 +616,8 @@ class MemoryStore:
 
     # ---------------- hedefler / çalışma alanı (Faz E) ----------------
     _GOAL_KEYS = ("id", "t", "text", "drive", "detail", "status", "priority",
-                  "progress", "attempts", "last_outcome", "updated_t", "parent_id")
+                  "progress", "attempts", "last_outcome", "updated_t", "parent_id",
+                  "cooldown_until", "stalls")
 
     def _now(self):
         return time.strftime("%Y-%m-%d %H:%M:%S %z")
@@ -640,25 +646,30 @@ class MemoryStore:
             con.close()
 
     def active_goals(self, limit=5):
+        """Cooldown'daki (soğutulmuş) hedefler seçime alınmaz — anti-thrashing."""
         con = self._connect()
         try:
             rows = con.execute(
                 f"SELECT {','.join(self._GOAL_KEYS)} FROM goals WHERE status='active' "
-                "ORDER BY priority DESC, updated_t ASC LIMIT ?", (int(limit),)).fetchall()
+                "AND (cooldown_until IS NULL OR cooldown_until <= ?) "
+                "ORDER BY priority DESC, updated_t ASC LIMIT ?",
+                (self._now(), int(limit))).fetchall()
             return [_row(r, self._GOAL_KEYS) for r in rows]
         finally:
             con.close()
 
     def update_goal(self, goal_id, status=None, progress=None, attempts=None,
-                    last_outcome=None, priority=None):
+                    last_outcome=None, priority=None, cooldown_until=None, stalls=None):
         with _LOCK:
             con = self._connect()
             try:
                 con.execute(
                     "UPDATE goals SET status=COALESCE(?,status), progress=COALESCE(?,progress), "
                     "attempts=COALESCE(?,attempts), last_outcome=COALESCE(?,last_outcome), "
-                    "priority=COALESCE(?,priority), updated_t=? WHERE id=?",
-                    (status, progress, attempts, last_outcome, priority, self._now(), int(goal_id)))
+                    "priority=COALESCE(?,priority), cooldown_until=COALESCE(?,cooldown_until), "
+                    "stalls=COALESCE(?,stalls), updated_t=? WHERE id=?",
+                    (status, progress, attempts, last_outcome, priority,
+                     cooldown_until, stalls, self._now(), int(goal_id)))
                 con.commit()
                 return self.get_goal(goal_id)
             finally:

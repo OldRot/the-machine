@@ -1,5 +1,6 @@
 import json
 import tempfile
+import time
 import unittest
 import urllib.error
 from pathlib import Path
@@ -148,6 +149,25 @@ class TestChatFallback(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError):
                 list(node.llm_generate_stream("test"))
         ms.assert_not_called()
+
+    def test_429_sets_degraded_flag(self):
+        # bulut dukunca degraded mod bayragi kalkar: cekirdek ritmi yavaslar (isi koruma)
+        node.NODE_STATE["cloud_down_until"] = 0
+        self.addCleanup(lambda: node.NODE_STATE.__setitem__("cloud_down_until", 0))
+        with mock.patch.object(node, "_chat_cfg", return_value=self._cfg()), \
+                mock.patch.object(node, "openai_generate", side_effect=self._http_err(429)), \
+                mock.patch.object(node, "ollama_generate", return_value="YEREL"), \
+                mock.patch.object(node, "log_line"):
+            node.llm_generate("test")
+        self.assertGreater(node.NODE_STATE["cloud_down_until"], time.time())
+
+    def test_cloud_success_clears_degraded_flag(self):
+        node.NODE_STATE["cloud_down_until"] = time.time() + 999
+        self.addCleanup(lambda: node.NODE_STATE.__setitem__("cloud_down_until", 0))
+        with mock.patch.object(node, "_chat_cfg", return_value=self._cfg()), \
+                mock.patch.object(node, "openai_generate", return_value="BULUT"):
+            self.assertEqual(node.llm_generate("test"), "BULUT")
+        self.assertEqual(node.NODE_STATE["cloud_down_until"], 0)
 
 
 class TestAdbGate(unittest.TestCase):

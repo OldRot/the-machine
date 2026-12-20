@@ -692,7 +692,8 @@ def _chat_cfg():
 def openai_generate(prompt, timeout=120):
     """OpenAI uyumlu /chat/completions (tek yanit)."""
     cfg = _chat_cfg()
-    payload = {"model": cfg["model"], "messages": [{"role": "user", "content": prompt}], "stream": False}
+    payload = {"model": cfg["model"], "messages": [{"role": "user", "content": prompt}], "stream": False,
+               "temperature": 0.4}
     req = urllib.request.Request(
         cfg["base_url"].rstrip("/") + "/chat/completions",
         data=json.dumps(payload).encode("utf-8"),
@@ -796,7 +797,15 @@ def _chat_prompt(text):
             "Kullanıcı bunu isterse yaptığını söyleme; uygun sesli komutu (ör. «cmd aç») ya da Kontrol panelindeki PID aksiyonunu öner.\n"
             "Bilmediğini uydurma; emin değilsen kullanıcıya sor. Şu an: " + ts() + ".\n"
             + (("Kullanıcı sana sesli komutlarla da hitap edebilir; örnekler: " + hints + ".\n") if hints else "")
-            + ("İyi yanıt örneği: \"Merhaba! Ben MACHINE, bu bilgisayarda çalışan yerel asistanınım. Ne yapmamı istersin?\"\n")
+            + "YAZIM KURALLARI (özellikle dikkat et):\n"
+            "- Cümleyi düzeltirken ANLAMI AYNEN KORU: olumsuz cümleyi olumlu yapma, olumlu cümleyi olumsuz yapma. "
+            "Örnek: \"bir şey olmuyo\" → \"bir şey olmuyor\" (olmuyor!).\n"
+            "- Olumsuzluk eklerini (-me/-ma, değil, hiç) bilinçli kullan; istediğinden fazlasını veya eksiğini yazma.\n"
+            "- Yalnızca Türkçe kelimeler kullan; İngilizce kelime karıştırma (örn. \"observing\" yerine \"gözetim\").\n"
+            "- Her çekimi denetle: \"sevinirim\", \"kapatamam\" gibi doğru biçimleri kullan; yarım çekim bırakma.\n"
+            "Yanıtını göndermeden önce sessizce denetle: (1) Anlamı korudum mu? (2) Olumsuzluk doğru mu? "
+            "(3) Yabancı kelime var mı? (4) Her kelime doğru çekimlenmiş mi? Hata görürsen düzelt.\n"
+            + "İyi yanıt örneği: \"Merhaba! Ben MACHINE, bu bilgisayarda çalışan yerel asistanınım. Ne yapmamı istersin?\"\n"
             + "\n" + (("ÖNCEKİ KONUŞMA (yalnız bağlam içindir; üslup kuralları her zaman geçerli):\n" + ctx + "\n") if ctx else "")
             + "KULLANICI:\n" + str(text) + "\n\nMACHINE:")
 

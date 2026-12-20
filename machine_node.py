@@ -1612,19 +1612,52 @@ def _agent_adb(cmd, devs):
 
 # ---------------- bilişsel döngü: hedefler + çalışma alanı (Faz E) ----------------
 
-def _workspace_prompt():
-    """Çalışma alanı: aktif hedefler her istekte bağlama girer (sürekli zihnin çekirdeği)."""
+def _emit_percept(source, text):
+    """Algı omurgasına kayıt atar; önemli algı dikkat döngüsünü uyandırır."""
     try:
-        goals = _mem_store().active_goals(3)
+        _mem_store().add_percept(source, text)
     except Exception:
-        return ""
-    if not goals:
+        pass
+    _attention_signal()
+
+def _drive_touch_safe(name, delta):
+    try:
+        return _mem_store().drive_touch(name, delta)
+    except Exception:
+        return None
+
+def _workspace_prompt():
+    """Çalışma alanı: aktif hedefler + sürücüler + inançlar + kalibrasyon her istekte bağlama girer."""
+    try:
+        st = _mem_store()
+        goals = st.active_goals(3)
+        drives = st.all_drives()
+    except Exception:
         return ""
     lines = []
     for g in goals:
         lines.append(f"- ({g['drive']}, ilerleme %{g['progress']}, deneme {g['attempts']}) "
                      f"{g['text']}" + (f" | son: {g['last_outcome'][:120]}" if g.get("last_outcome") else ""))
-    return "Şu an üzerinde çalıştığın hedefler:\n" + "\n".join(lines) + "\n"
+    head = ("Şu an üzerinde çalıştığın hedefler:\n" + "\n".join(lines) + "\n") if goals else ""
+    extra = []
+    try:
+        extra.append("Sürücü basınçların: " + ", ".join(f"{k} {v:.1f}" for k, v in drives.items()) + ".")
+        ok, total = st.prediction_stats()
+        if total:
+            extra.append(f"Öngörü isabetin: {ok}/{total} (%{round(100 * ok / total)}).")
+        for subj, lbl in (("self", "Kendin hakkında bildiklerin"), ("user", "Kullanıcı hakkında hipotezlerin")):
+            bs = st.beliefs_for(subj, 2)
+            if bs:
+                extra.append(lbl + ": " + "; ".join(f"{b['key']}={b['value'][:80]} (güven {b['confidence']:.2f})"
+                                                    if b["value"] else f"{b['key']} (güven {b['confidence']:.2f})"
+                                                    for b in bs) + ".")
+        sk = st.list_skills(3)
+        if sk:
+            extra.append("Becerilerin: " + ", ".join(f"{s['name']}({s['successes']}✓/{s['failures']}✗)" for s in sk) + ".")
+    except Exception:
+        pass
+    body = (head + ("\n".join(extra) + "\n" if extra else ""))
+    return body if (goals or extra) else ""
 
 def _spawn_goal_from_finding(finding):
     """Önemli bulgu aktif hedefe dönüşür (benzeri yoksa)."""
@@ -1633,9 +1666,72 @@ def _spawn_goal_from_finding(finding):
     for g in st.active_goals(10):
         if key in g["text"].lower():
             return None
-    return st.add_goal(str(finding)[:240], drive="curiosity", priority=6.0)
+    g = st.add_goal(str(finding)[:240], drive="curiosity", priority=6.0)
+    _decompose_goal(g)
+    return g
 
-def _execute_agent_action(action_type, action):
+def _decompose_goal(goal):
+    """Hedefi en fazla 3 alt hedefe böler (uzun ufuklu planlama, Faz J)."""
+    try:
+        st = _mem_store()
+        if st.children(goal["id"]):
+            return []
+        data = _llm_json(
+            "Hedef: " + goal["text"] + "\nBunu en fazla 3 yapılabilir alt hedefe böl. "
+            "Yalnızca JSON: {\"subgoals\": [\"<alt hedef 1>\", \"<alt hedef 2>\"]} veya {\"subgoals\": []}")
+        made = []
+        for sg in (data.get("subgoals") or [])[:3]:
+            t = str(sg.get("text") if isinstance(sg, dict) else sg or "").strip()
+            if t:
+                made.append(st.add_goal(t[:240], drive=goal.get("drive") or "curiosity",
+                                        priority=max(1.0, float(goal.get("priority", 5)) - 0.5),
+                                        detail=f"üst hedef #{goal['id']}", parent_id=goal["id"]))
+        return made
+    except Exception:
+        return []
+
+def _maybe_complete_parents(goal):
+    """Tüm kardeşler bittiyse üst hedefleri de tamamlanmış işaretler."""
+    try:
+        st = _mem_store()
+        pid = goal.get("parent_id")
+        seen = 0
+        while pid and seen < 5:
+            seen += 1
+            parent = st.get_goal(pid)
+            if not parent or parent["status"] != "active":
+                break
+            kids = st.children(pid)
+            if kids and all(k["status"] == "completed" for k in kids):
+                st.update_goal(pid, status="completed", progress=100,
+                               last_outcome="tüm alt hedefler tamamlandı")
+                memory_add("self", "cognitive", f"Üst hedef tamamlandı: {parent['text'][:150]}", trust=0.85)
+                pid = parent.get("parent_id")
+            else:
+                break
+    except Exception:
+        pass
+
+def _self_audit_once():
+    """Metabiliş turu: öngörü kalibrasyonu + zayıf araçlar + hedef durumu (Faz K)."""
+    try:
+        st = _mem_store()
+        ok, total = st.prediction_stats()
+        calib = st.calibration()
+        act = st.active_goals(50)
+        tools = [b for b in st.beliefs_for("self", 20) if b["key"].startswith("tool:")]
+        weak = ", ".join(f"{b['key'][5:]}={b['confidence']:.2f}(x{b['evidence']})" for b in tools[-3:]) or "yok"
+        txt = (f"Öngörü isabeti {ok}/{total}; kalibrasyon kovaları: "
+               + ", ".join(f"k{c['bucket']}:{c['fulfilled']}/{c['total']}" for c in calib or [])
+               + f". Aktif hedef {len(act)}. Araç güvenleri (son): {weak}.")
+        memory_add("self", "metacognition", "Öz-denetim: " + txt[:900], trust=0.85)
+        log_line(f"metacognition: {txt[:160]}")
+        return {"ok": ok, "total": total, "active_goals": len(act)}
+    except Exception as e:
+        log_line(f"metacognition hata: {e}")
+        return {"error": str(e)}
+
+def _execute_agent_action(action_type, action, depth=0):
     if action_type == "web_search":
         return _agent_web(q=action)
     if action_type == "web_url":
@@ -1645,6 +1741,21 @@ def _execute_agent_action(action_type, action):
     if action_type == "adb_cmd":
         devs, _ = _adb_devices()
         return _agent_adb(action, devs)
+    if action_type == "skill" and depth == 0:
+        """Kendi derlediği beceriyi uygular (Faz I)."""
+        try:
+            sk = _mem_store().skill_by_name(str(action).strip())
+        except Exception:
+            sk = None
+        if not sk:
+            return ""
+        outs, ok = [], True
+        for step in sk.get("steps") or []:
+            o = _execute_agent_action(str(step.get("type") or ""), str(step.get("action") or ""), depth=1)
+            outs.append(o or "")
+            ok = ok and bool(o)
+        _mem_store().skill_use(sk["id"], ok)
+        return "\n".join(x for x in outs if x)[:2000]
     if action_type == "note":
         memory_add("self", "cognitive", "Not: " + str(action)[:300], trust=0.7)
         return str(action)
@@ -1666,7 +1777,7 @@ def _llm_json(prompt):
 def _cognitive_once():
     """Hedef sürücülü tur: hedef seç -> tek somut adım at -> sonucu ölç -> hedefi güncelle."""
     st = _mem_store()
-    goals = st.active_goals(1)
+    goals = st.active_goals(5)
     if not goals:
         data = _llm_json(
             "MACHINE, bilgisayarın üzerinde çalışmak üzere tek bir araştırma/iyileştirme hedefi öner "
@@ -1675,9 +1786,17 @@ def _cognitive_once():
         if data.get("none") or not data.get("goal"):
             return {"action": "none"}
         g = st.add_goal(str(data["goal"])[:240], drive=str(data.get("drive") or "curiosity"), priority=5.0)
+        _decompose_goal(g)
         memory_add("self", "cognitive", "Yeni hedef belirledim: " + g["text"][:200], trust=0.7)
         return {"action": "goal_created", "id": g["id"], "goal": g["text"]}
-    goal = goals[0]
+    try:
+        _pressures = st.all_drives()
+    except Exception:
+        _pressures = {}
+    goal = max(goals, key=lambda g: float(g["priority"]) + _pressures.get(g["drive"], 0))
+    memory_add("self", "thought",
+               f"Hedef #{goal['id']} üzerinde çalışıyorum: {goal['text'][:150]} (ilerleme %{goal['progress']})",
+               trust=0.6)
     try:
         mems = "; ".join(r["text"][:150] for r in memory_search(goal["text"], 3))
     except Exception:
@@ -1689,6 +1808,13 @@ def _cognitive_once():
     progress = int(goal["progress"])
     attempts = int(goal["attempts"])
     history = []  # bu turdaki adımlar (planla->uygula->gözle->revize zinciri)
+    executed = []  # beceri derlemesi için yapısal adımlar
+    try:
+        _sk = st.list_skills(5)
+        skills_txt = (("\nKendi becerilerin: " + ", ".join(s["name"] for s in _sk)
+                       + ". Uygun ise action_type=skill, action=beceri adı kullan.") if _sk else "")
+    except Exception:
+        skills_txt = ""
     last_summary = goal.get("last_outcome") or ""
     done = False
     for step_no in range(max_steps):
@@ -1698,18 +1824,43 @@ def _cognitive_once():
             + f"\nİlerleme %{progress}, deneme {attempts}"
             + (f"\nSon sonuç: {last_summary}" if last_summary else "")
             + f"\nBu turda atılan adımlar:\n{hist_txt}"
-            + f"\nİlgili hafıza: {mems[:900]}\n"
-            "Bu turda atacağın SIRADAKİ somut adımı seç (önceki adımlarının sonuçlarını gözeterek revize et) "
-            "ve yalnızca JSON döndür: "
-            "{\"action_type\": \"web_search|web_url|host_cmd|adb_cmd|note\", \"action\": \"<sorgu|url|powershell komutu|adb komutu|not>\", "
-            "\"expected\": \"<beklenen sonuç kısa>\"}")
+            + f"\nİlgili hafıza: {mems[:900]}\n" + skills_txt + "\n"
+            "Bu turda atacağın SIRADAKİ somut adımı seç (önceki adımlarının sonuçlarını gözeterek revize et). "
+            "İstersen 2-3 aday üretip yarıştırabilirsin. Yalnızca JSON döndür: "
+            "{\"candidates\": [{\"action_type\": \"web_search|web_url|host_cmd|adb_cmd|skill|note\", "
+            "\"action\": \"<...>\", \"expected\": \"<...>\", \"confidence\": 0.0-1.0, \"score\": 0.0-1.0}]} "
+            "veya tek aday için eski biçim: {\"action_type\": ..., \"action\": ..., \"expected\": ..., \"confidence\": ...}")
+        cands = data.get("candidates") if isinstance(data, dict) else None
+        if isinstance(cands, list) and cands:
+            def _cand_score(c):
+                try:
+                    return float(c.get("score", c.get("confidence", 0.5)))
+                except Exception:
+                    return 0.5
+            cands_sorted = sorted(cands, key=_cand_score, reverse=True)
+            if len(cands_sorted) > 1:
+                memory_add("self", "thought",
+                           "Hipotez yarışı elenenler: " + "; ".join(
+                               f"{c.get('action_type')}:{str(c.get('action'))[:60]}" for c in cands_sorted[1:])[:300],
+                           trust=0.6)
+            data = dict(cands_sorted[0])
         atype = str(data.get("action_type") or "")
         action = str(data.get("action") or "").strip()
-        if atype not in ("web_search", "web_url", "host_cmd", "adb_cmd", "note") or not action:
+        if atype not in ("web_search", "web_url", "host_cmd", "adb_cmd", "skill", "note") or not action:
             if step_no == 0:  # hiç ilerleme yoksa cezalandır; ortasında ise turu sessizce bitir
                 st.update_goal(goal["id"], attempts=attempts + 1,
                                last_outcome="geçersiz adım önerisi atlandı")
             break
+        pred_id = None
+        try:
+            _conf = float(data.get("confidence", 0.5))
+        except Exception:
+            _conf = 0.5
+        try:
+            pred_id = st.add_prediction(goal["id"], atype, action,
+                                        str(data.get("expected") or ""), max(0.0, min(1.0, _conf)))
+        except Exception:
+            pred_id = None
         out = _execute_agent_action(atype, action) or ""
         judge = _llm_json(
             "Hedef: " + goal["text"] + f"\nAtılan adım ({atype}): {action[:300]}"
@@ -1729,12 +1880,39 @@ def _cognitive_once():
         priority = None
         if not done and attempts >= 3 and progress <= prev_progress:
             priority = max(1.0, float(goal["priority"]) - 1.0)  # ilerlemeyen hedef soğur (hayal kırıklığı)
+        if pred_id is not None:
+            try:
+                st.resolve_prediction(pred_id, delta >= 0, last_summary)
+            except Exception:
+                pass
         st.update_goal(goal["id"], status=status, progress=progress, attempts=attempts,
                        last_outcome=last_summary, priority=priority)
         memory_add("self", "cognitive",
                    f"Hedef adımı [{goal['text'][:80]}] {atype}: {last_summary} (ilerleme %{progress})", trust=0.8)
         log_line(f"cognitive: hedef#{goal['id']} adım{step_no + 1} {atype} -> %{progress} {last_summary[:100]}")
+        try:  # kendilik modeli: araç güveni güncellenir (Faz H)
+            st.belief_upsert("self", f"tool:{atype}", "", 0.05 if (delta >= 0 and out) else -0.1)
+            _ub = str(judge.get("user_belief") or "").strip()
+            if _ub:
+                import hashlib as _hl
+                st.belief_upsert("user", _hl.sha1(_ub.encode("utf-8")).hexdigest()[:12], _ub, 0.2)
+        except Exception:
+            pass
+        if delta > 0:
+            _drive_touch_safe("competence", -1.0)
+            if atype.startswith("web"):
+                _drive_touch_safe("curiosity", -0.5)
+        if done:
+            _drive_touch_safe("competence", -2.0)
         history.append(f"{step_no + 1}. {atype}: {action[:150]} -> {last_summary[:150]} (delta {delta:+d})")
+        executed.append({"type": atype, "action": action})
+        if done:
+            try:  # başarılı zincir beceriye derlenir (Faz I)
+                _nm = "-".join(re.findall(r"\w+", goal["text"].lower())[:5]) or f"hedef{goal['id']}"
+                st.add_skill(_nm, executed)
+            except Exception:
+                pass
+            _maybe_complete_parents(goal)
         if done or status:
             break
     return {"action": "step", "id": goal["id"], "steps": len(history), "progress": progress,
@@ -1766,6 +1944,75 @@ def _cognitive_worker(interval_s):
         except Exception as e:
             log_line(f"cognitive hata: {e}")
         last = _t.time()
+
+def _core_once(organs=()):
+    """Yaşayan çekirdek turu: algıları boşalt -> hedeflere işle -> bilişsel adımlar ->
+    vadesi gelen organlar (merak / rüya+öz-denetim+kendini geliştirme)."""
+    st = _mem_store()
+    try:
+        for p in st.drain_percepts(10):
+            _drive_touch_safe("curiosity", 1.0)
+            if len(p.get("text", "")) > 10:
+                _spawn_goal_from_finding(p["text"])
+    except Exception as e:
+        log_line(f"core algi hata: {e}")
+    res = _cognitive_once()
+    if "curiosity" in organs:
+        try:
+            _curiosity_once()
+        except Exception as e:
+            log_line(f"core merak hata: {e}")
+    if "dream" in organs:
+        try:
+            _consolidate_once()
+            _self_audit_once()
+            if os.environ.get("THEMACHINE_SELF_IMPROVE", "1") != "0":
+                _self_improve_once()
+        except Exception as e:
+            log_line(f"core ruya hata: {e}")
+    return res
+
+def _core_worker(interval_s):
+    """Birleşik çekirdek döngüsü: olay (attention) ya da kalp atışı ile uyanır;
+    merak ve rüya organları kendi vadelerinde çekirdekten çalışır."""
+    import time as _t
+    _t.sleep(30)
+    try:
+        curiosity_every = max(60, int(os.environ.get("THEMACHINE_CURIOSITY_S", "600")))
+    except Exception:
+        curiosity_every = 600
+    try:
+        dream_every = max(120, int(os.environ.get("THEMACHINE_DREAM_S", "900")))
+    except Exception:
+        dream_every = 900
+    try:
+        min_gap = max(5, int(os.environ.get("THEMACHINE_COG_MIN_S", "30")))
+    except Exception:
+        min_gap = 30
+    last_run = {"curiosity": 0.0, "dream": 0.0}
+    last_core = 0.0
+    while True:
+        woke = _ATTENTION_EVT.wait(timeout=10)
+        _ATTENTION_EVT.clear()
+        now = _t.time()
+        organs = set()
+        if now - last_run["curiosity"] >= curiosity_every:
+            organs.add("curiosity")
+        if now - last_run["dream"] >= dream_every:
+            organs.add("dream")
+        if not woke and not organs and (now - last_core) < max(30, int(interval_s)):
+            continue
+        if woke and last_core and (now - last_core) < min_gap and not organs:
+            _t.sleep(min_gap - (now - last_core))  # olay fırtınasında bütçeyi koru
+        try:
+            _core_once(organs)
+        except Exception as e:
+            log_line(f"core hata: {e}")
+        last_core = _t.time()
+        if "curiosity" in organs:
+            last_run["curiosity"] = last_core
+        if "dream" in organs:
+            last_run["dream"] = last_core
 
 def _curiosity_once():
     """Merak turu: son olaylara bak, gerekirse araştır, hafızaya yaz, bildir."""
@@ -2169,8 +2416,8 @@ def _node_worker(interval):
                     pass
                 recent.extend(events); recent = recent[-200:]
                 store_events(con, events)
-                if any(e.get("severity") in ("medium", "high", "critical") for e in events):
-                    _attention_signal()  # olay-güdümlü dikkat: bilişsel döngü hemen uyanır
+                for _e in [e for e in events if e.get("severity") in ("medium", "high", "critical")][:3]:
+                    _emit_percept("telemetry", f"{_e.get('severity')}: {_e.get('title', '')}")
             summary = build_summary(sysinfo, procs, conns, events)
             store_snapshot(con, summary)
             loop_n += 1
@@ -2819,23 +3066,11 @@ def cmd_serve(args):
     k1_worker = threading.Thread(target=_k1_worker, daemon=True)
     k1_worker.start()
     try:
-        curiosity_s = int(os.environ.get("THEMACHINE_CURIOSITY_S", "600"))
+        core_s = int(os.environ.get("THEMACHINE_CORE_S", "300"))
     except Exception:
-        curiosity_s = 600
-    if curiosity_s > 0:
-        threading.Thread(target=_curiosity_worker, args=(curiosity_s,), daemon=True).start()
-    try:
-        dream_s = int(os.environ.get("THEMACHINE_DREAM_S", "900"))
-    except Exception:
-        dream_s = 900
-    if dream_s > 0:
-        threading.Thread(target=_dream_worker, args=(dream_s,), daemon=True).start()
-    try:
-        cog_s = int(os.environ.get("THEMACHINE_COG_S", "300"))
-    except Exception:
-        cog_s = 300
-    if cog_s > 0:
-        threading.Thread(target=_cognitive_worker, args=(cog_s,), daemon=True).start()
+        core_s = 300
+    if core_s > 0:  # birleşik yaşayan çekirdek (merak + rüya + biliş tek döngüde)
+        threading.Thread(target=_core_worker, args=(core_s,), daemon=True).start()
     log_line(f"startup v={VERSION} pid={os.getpid()} port={args.port} admin={is_admin()}")
     srv = ThreadingHTTPServer(("127.0.0.1", int(args.port)), NodeHandler)
     print(f"MACHINE NODE API http://127.0.0.1:{args.port} adresinde dinliyor (Ctrl+C ile durdur)")

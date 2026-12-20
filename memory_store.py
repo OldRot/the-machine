@@ -49,7 +49,25 @@ CREATE TABLE IF NOT EXISTS goals(
   drive TEXT NOT NULL DEFAULT 'curiosity', detail TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'active', priority REAL NOT NULL DEFAULT 5.0,
   progress INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
-  last_outcome TEXT, updated_t TEXT);
+  last_outcome TEXT, updated_t TEXT, parent_id INTEGER);
+CREATE TABLE IF NOT EXISTS percepts(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, t TEXT NOT NULL, source TEXT NOT NULL,
+  text TEXT NOT NULL, consumed INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS drive_state(
+  name TEXT PRIMARY KEY, level REAL NOT NULL, updated_ts REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS beliefs(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, subject TEXT NOT NULL, key TEXT NOT NULL,
+  value TEXT NOT NULL DEFAULT '', confidence REAL NOT NULL DEFAULT 0.5,
+  evidence INTEGER NOT NULL DEFAULT 1, updated_t TEXT, UNIQUE(subject, key));
+CREATE TABLE IF NOT EXISTS predictions(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, t TEXT NOT NULL, goal_id INTEGER,
+  action_type TEXT NOT NULL, action TEXT NOT NULL DEFAULT '', expected TEXT NOT NULL DEFAULT '',
+  confidence REAL NOT NULL DEFAULT 0.5, status TEXT NOT NULL DEFAULT 'pending',
+  outcome TEXT, resolved_t TEXT);
+CREATE TABLE IF NOT EXISTS skills(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, t TEXT NOT NULL, name TEXT NOT NULL UNIQUE,
+  steps_json TEXT NOT NULL DEFAULT '[]', successes INTEGER NOT NULL DEFAULT 0,
+  failures INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, last_used TEXT);
 CREATE TABLE IF NOT EXISTS changes(
   id INTEGER PRIMARY KEY AUTOINCREMENT, t TEXT NOT NULL, kind TEXT NOT NULL,
   target TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '',
@@ -123,6 +141,9 @@ class MemoryStore:
                 cols = [r[1] for r in con.execute("PRAGMA table_info(memories)")]
                 if "consolidated" not in cols:  # eski DB'lere göç
                     con.execute("ALTER TABLE memories ADD COLUMN consolidated INTEGER NOT NULL DEFAULT 0")
+                gcols = [r[1] for r in con.execute("PRAGMA table_info(goals)")]
+                if gcols and "parent_id" not in gcols:
+                    con.execute("ALTER TABLE goals ADD COLUMN parent_id INTEGER")
                 con.commit()
             finally:
                 con.close()
@@ -590,19 +611,20 @@ class MemoryStore:
 
     # ---------------- hedefler / çalışma alanı (Faz E) ----------------
     _GOAL_KEYS = ("id", "t", "text", "drive", "detail", "status", "priority",
-                  "progress", "attempts", "last_outcome", "updated_t")
+                  "progress", "attempts", "last_outcome", "updated_t", "parent_id")
 
     def _now(self):
         return time.strftime("%Y-%m-%d %H:%M:%S %z")
 
-    def add_goal(self, text, drive="curiosity", priority=5.0, detail=""):
+    def add_goal(self, text, drive="curiosity", priority=5.0, detail="", parent_id=None):
         with _LOCK:
             con = self._connect()
             try:
                 now = self._now()
                 cur = con.execute(
-                    "INSERT INTO goals(t,text,drive,detail,priority,updated_t) VALUES(?,?,?,?,?,?)",
-                    (now, str(text)[:300], str(drive), str(detail)[:1000], float(priority), now))
+                    "INSERT INTO goals(t,text,drive,detail,priority,updated_t,parent_id) VALUES(?,?,?,?,?,?,?)",
+                    (now, str(text)[:300], str(drive), str(detail)[:1000], float(priority), now,
+                     int(parent_id) if parent_id else None))
                 con.commit()
                 return self.get_goal(cur.lastrowid)
             finally:
@@ -639,6 +661,216 @@ class MemoryStore:
                     (status, progress, attempts, last_outcome, priority, self._now(), int(goal_id)))
                 con.commit()
                 return self.get_goal(goal_id)
+            finally:
+                con.close()
+
+    def children(self, parent_id):
+        con = self._connect()
+        try:
+            rows = con.execute(
+                f"SELECT {','.join(self._GOAL_KEYS)} FROM goals WHERE parent_id=? ORDER BY id",
+                (int(parent_id),)).fetchall()
+            return [_row(r, self._GOAL_KEYS) for r in rows]
+        finally:
+            con.close()
+
+    # ---------------- algı omurgası (Faz F) ----------------
+    def add_percept(self, source, text):
+        with _LOCK:
+            con = self._connect()
+            try:
+                cur = con.execute("INSERT INTO percepts(t,source,text) VALUES(?,?,?)",
+                                  (self._now(), str(source), str(text)[:1000]))
+                con.commit()
+                return cur.lastrowid
+            finally:
+                con.close()
+
+    def drain_percepts(self, limit=10):
+        """Tüketilmemiş algıları kronolojik döndürür ve tüketildi işaretler."""
+        with _LOCK:
+            con = self._connect()
+            try:
+                rows = con.execute(
+                    "SELECT id,t,source,text FROM percepts WHERE consumed=0 ORDER BY id ASC LIMIT ?",
+                    (int(limit),)).fetchall()
+                out = [dict(r) for r in rows]
+                if out:
+                    con.executemany("UPDATE percepts SET consumed=1 WHERE id=?",
+                                    [(r["id"],) for r in out])
+                    con.commit()
+                return out
+            finally:
+                con.close()
+
+    # ---------------- sürücüler (Faz G) ----------------
+    DRIVE_RATES = {"curiosity": (0.5, 5.0), "competence": (0.35, 4.0),
+                   "continuity": (0.2, 3.0), "attunement": (0.3, 3.0)}  # (saatlik artış, baz)
+
+    def _drive_effective(self, con, name, now):
+        rate, base = self.DRIVE_RATES.get(name, (0.2, 3.0))
+        r = con.execute("SELECT level,updated_ts FROM drive_state WHERE name=?", (name,)).fetchone()
+        if not r:
+            return base
+        return min(10.0, float(r[0]) + max(0.0, (now - float(r[1])) / 3600.0) * rate)
+
+    def drive_level(self, name, now=None):
+        now = time.time() if now is None else float(now)
+        con = self._connect()
+        try:
+            return self._drive_effective(con, name, now)
+        finally:
+            con.close()
+
+    def all_drives(self, now=None):
+        now = time.time() if now is None else float(now)
+        con = self._connect()
+        try:
+            return {n: round(self._drive_effective(con, n, now), 3) for n in self.DRIVE_RATES}
+        finally:
+            con.close()
+
+    def drive_touch(self, name, delta, now=None):
+        """Sürücüyü doyum(-)/baskı(+) ile ayarlar; yeni etkin seviyeyi yazıp döndürür."""
+        now = time.time() if now is None else float(now)
+        with _LOCK:
+            con = self._connect()
+            try:
+                lvl = max(0.0, min(10.0, self._drive_effective(con, name, now) + float(delta)))
+                con.execute("INSERT INTO drive_state(name,level,updated_ts) VALUES(?,?,?) "
+                            "ON CONFLICT(name) DO UPDATE SET level=excluded.level, updated_ts=excluded.updated_ts",
+                            (name, lvl, now))
+                con.commit()
+                return lvl
+            finally:
+                con.close()
+
+    # ---------------- inançlar + öngörüler (Faz H) ----------------
+    def belief_upsert(self, subject, key, value="", delta=0.0):
+        with _LOCK:
+            con = self._connect()
+            try:
+                r = con.execute("SELECT id,confidence FROM beliefs WHERE subject=? AND key=?",
+                                (str(subject), str(key))).fetchone()
+                if r:
+                    conf = max(0.0, min(1.0, float(r[1]) + float(delta)))
+                    con.execute("UPDATE beliefs SET confidence=?, value=CASE WHEN ?<>'' THEN ? ELSE value END, "
+                                "evidence=evidence+1, updated_t=? WHERE id=?",
+                                (conf, str(value), str(value), self._now(), r[0]))
+                else:
+                    conf = max(0.0, min(1.0, 0.5 + float(delta)))
+                    con.execute("INSERT INTO beliefs(subject,key,value,confidence,updated_t) VALUES(?,?,?,?,?)",
+                                (str(subject), str(key), str(value)[:500], conf, self._now()))
+                con.commit()
+                return conf
+            finally:
+                con.close()
+
+    def beliefs_for(self, subject, limit=5):
+        con = self._connect()
+        try:
+            rows = con.execute(
+                "SELECT subject,key,value,confidence,evidence,updated_t FROM beliefs "
+                "WHERE subject=? ORDER BY confidence DESC LIMIT ?", (str(subject), int(limit))).fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            con.close()
+
+    def add_prediction(self, goal_id, action_type, action, expected, confidence=0.5):
+        with _LOCK:
+            con = self._connect()
+            try:
+                cur = con.execute(
+                    "INSERT INTO predictions(t,goal_id,action_type,action,expected,confidence) VALUES(?,?,?,?,?,?)",
+                    (self._now(), int(goal_id) if goal_id else None, str(action_type),
+                     str(action)[:300], str(expected)[:300], float(confidence)))
+                con.commit()
+                return cur.lastrowid
+            finally:
+                con.close()
+
+    def resolve_prediction(self, pred_id, fulfilled, outcome=""):
+        with _LOCK:
+            con = self._connect()
+            try:
+                con.execute("UPDATE predictions SET status=?, outcome=?, resolved_t=? WHERE id=?",
+                            ("fulfilled" if fulfilled else "failed", str(outcome)[:500],
+                             self._now(), int(pred_id)))
+                con.commit()
+            finally:
+                con.close()
+
+    def prediction_stats(self):
+        con = self._connect()
+        try:
+            total = con.execute("SELECT COUNT(*) FROM predictions WHERE status<>'pending'").fetchone()[0]
+            ok = con.execute("SELECT COUNT(*) FROM predictions WHERE status='fulfilled'").fetchone()[0]
+            return ok, total
+        finally:
+            con.close()
+
+    def calibration(self):
+        """Güven kovası başına (dolu, toplam) — metabiliş kalibrasyon eğrisi (Faz K)."""
+        con = self._connect()
+        try:
+            buckets = {}
+            for conf, status in con.execute(
+                    "SELECT confidence,status FROM predictions WHERE status<>'pending'"):
+                b = min(4, int(float(conf) * 5))
+                good, tot = buckets.get(b, (0, 0))
+                buckets[b] = (good + (1 if status == "fulfilled" else 0), tot + 1)
+            return [{"bucket": b, "fulfilled": v[0], "total": v[1]} for b, v in sorted(buckets.items())]
+        finally:
+            con.close()
+
+    # ---------------- beceriler (Faz I) ----------------
+    def add_skill(self, name, steps):
+        with _LOCK:
+            con = self._connect()
+            try:
+                con.execute(
+                    "INSERT INTO skills(t,name,steps_json) VALUES(?,?,?) "
+                    "ON CONFLICT(name) DO UPDATE SET steps_json=excluded.steps_json, active=1",
+                    (self._now(), str(name)[:120], json.dumps(steps or [], ensure_ascii=False)))
+                con.commit()
+                return self.skill_by_name(name)
+            finally:
+                con.close()
+
+    def skill_by_name(self, name):
+        con = self._connect()
+        try:
+            r = con.execute("SELECT id,t,name,steps_json,successes,failures,active,last_used "
+                            "FROM skills WHERE name=?", (str(name),)).fetchone()
+            if not r:
+                return None
+            d = dict(r)
+            try:
+                d["steps"] = json.loads(d.pop("steps_json") or "[]")
+            except Exception:
+                d["steps"] = []
+            return d
+        finally:
+            con.close()
+
+    def list_skills(self, limit=10):
+        con = self._connect()
+        try:
+            rows = con.execute(
+                "SELECT name,successes,failures FROM skills WHERE active=1 ORDER BY successes DESC LIMIT ?",
+                (int(limit),)).fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            con.close()
+
+    def skill_use(self, skill_id, ok):
+        with _LOCK:
+            con = self._connect()
+            try:
+                col = "successes" if ok else "failures"
+                con.execute(f"UPDATE skills SET {col}={col}+1, last_used=? WHERE id=?",
+                            (self._now(), int(skill_id)))
+                con.commit()
             finally:
                 con.close()
 

@@ -95,23 +95,11 @@ def start_api(mn):
     threading.Thread(target=mn._k1_worker, daemon=True).start()
     import os as _os
     try:
-        _cs = int(_os.environ.get("THEMACHINE_CURIOSITY_S", "600"))
+        _core = int(_os.environ.get("THEMACHINE_CORE_S", "300"))
     except Exception:
-        _cs = 600
-    if _cs > 0:
-        threading.Thread(target=mn._curiosity_worker, args=(_cs,), daemon=True).start()
-    try:
-        _ds = int(_os.environ.get("THEMACHINE_DREAM_S", "900"))
-    except Exception:
-        _ds = 900
-    if _ds > 0:
-        threading.Thread(target=mn._dream_worker, args=(_ds,), daemon=True).start()
-    try:
-        _cg = int(_os.environ.get("THEMACHINE_COG_S", "300"))
-    except Exception:
-        _cg = 300
-    if _cg > 0:
-        threading.Thread(target=mn._cognitive_worker, args=(_cg,), daemon=True).start()
+        _core = 300
+    if _core > 0:  # birleşik yaşayan çekirdek (merak + rüya + biliş tek döngüde)
+        threading.Thread(target=mn._core_worker, args=(_core,), daemon=True).start()
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv
 

@@ -883,6 +883,94 @@ def _memory_prompt():
     lines = [f"- [{r.get('kind')}/{r.get('source')}] {r.get('text', '')}" for r in recs]
     return "Kalıcı hafızandan son kayıtlar:\n" + "\n".join(lines) + "\n"
 
+# ---------------------------- ADB araci (telefona erisim) ----------------------------
+
+def _adb_run(args, timeout=60):
+    """adb alt surecini calistirir; (rc, birlesik cikti) dondurur."""
+    r = subprocess.run(["adb"] + list(args), capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=timeout)
+    return r.returncode, ((r.stdout or "") + (r.stderr or "")).strip()
+
+def _adb_devices():
+    """Bagli ve yetkilendirilmis cihazlari listeler."""
+    try:
+        rc, out = _adb_run(["devices", "-l"], timeout=20)
+    except Exception as e:
+        return [], str(e)
+    devs = []
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[1] == "device":
+            devs.append(parts[0])
+    return devs, ""
+
+KLON_SH = """#!/system/bin/sh
+# MACHINE klonu - varlik isareti betigi (kalici surec baslatmaz)
+DIR="/sdcard/MACHINE_KLON"
+mkdir -p "$DIR"
+printf 'KLON AKTIF\\ncihaz: %s\\nsdk: %s\\ntarih: %s\\n' "$(getprop ro.product.model)" "$(getprop ro.build.version.sdk)" "$(date '+%Y-%m-%d %H:%M:%S')" > "$DIR/aktif.txt"
+echo "KLON CALISTI"
+"""
+
+def _adb_clone_package():
+    """Klon paketini DATA/clone_pkg altinda hazirlar."""
+    pkg = DATA / "clone_pkg"
+    pkg.mkdir(parents=True, exist_ok=True)
+    try:
+        (pkg / "personality.json").write_text(json.dumps(load_personality(), ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+    try:
+        recs = memory_recent(20)
+        (pkg / "memory.jsonl").write_text(
+            "\n".join(json.dumps(r, ensure_ascii=False) for r in recs), encoding="utf-8")
+    except Exception:
+        pass
+    (pkg / "klon.sh").write_text(KLON_SH, encoding="utf-8", newline="\n")
+    return pkg
+
+def _adb_audit(action, detail):
+    log_line(f"adb {action}: {detail[:200]}")
+    try:
+        con = db()
+        store_action(con, 0, "adb", action, "ok", detail[:300])
+        con.close()
+    except Exception:
+        pass
+
+def _adb_clone_once():
+    """Telefon bagli+yetkiliyse klonu gonderir ve calistirir (varsa atlar).
+
+    Donus: (yapildi: bool, bilgi: str)
+    """
+    try:
+        devs, err = _adb_devices()
+        if err:
+            return False, f"cihaz listesi alinamadi: {err}"
+        if not devs:
+            return False, "bagli cihaz yok"
+        serial = devs[0]
+        rc, out = _adb_run(["-s", serial, "shell", "test", "-d", "/sdcard/MACHINE_KLON", "&&", "echo", "VAR"], timeout=20)
+        if rc == 0 and "VAR" in out:
+            return False, "klon zaten telefonda"
+        pkg = _adb_clone_package()
+        rc, out = _adb_run(["-s", serial, "push", str(pkg), "/sdcard/MACHINE_KLON"], timeout=120)
+        if rc != 0:
+            _adb_audit("push-fail", out)
+            return False, f"push basarisiz: {out[:160]}"
+        rc, out = _adb_run(["-s", serial, "shell", "sh", "/sdcard/MACHINE_KLON/klon.sh"], timeout=60)
+        if rc != 0:
+            _adb_audit("clone-run-fail", out)
+            return False, f"klon calisma basarisiz: {out[:160]}"
+        rc2, marker = _adb_run(["-s", serial, "shell", "cat", "/sdcard/MACHINE_KLON/aktif.txt"], timeout=20)
+        info = f"cihaz={serial} marker={marker[:120]!r}"
+        _adb_audit("clone", info)
+        memory_add("self", "adb-clone", "Klonu telefona gonderdim ve calistirdim: " + info, trust=0.9)
+        return True, info
+    except Exception as e:
+        _adb_audit("clone-error", str(e))
+        return False, str(e)
+
 def _curiosity_once():
     """Merak turu: son olaylara bak, gerekirse araştır, hafızaya yaz, bildir."""
     try:
@@ -917,6 +1005,14 @@ def _curiosity_once():
             threading.Thread(target=_speak_guard, args=(_first_sentence(item["speak"]),), daemon=True).start()
     except Exception as e:
         log_line(f"curiosity hata: {e}")
+    # ADB klon denemesi (cihaz bagliyken; yoksa sessizce atlanir)
+    try:
+        done, info = _adb_clone_once()
+        if done:
+            INITIATIVES.append({"t": ts(), "text": "Klonu telefona gönderdim ve çalıştırdım.", "important": True, "speak": ""})
+            del INITIATIVES[:-10]
+    except Exception as e:
+        log_line(f"adb clone hata: {e}")
 
 def _curiosity_worker(interval_s):
     import time as _t
@@ -1693,6 +1789,39 @@ class NodeHandler(BaseHTTPRequestHandler):
                 self._json({"ok": True, **set_autostart(enabled)})
             except Exception as e:
                 self._json({"error": str(e)}, 400)
+            return
+        if self.path.startswith("/api/adb"):
+            try:
+                ln = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(ln).decode() or "{}")
+                action = str(body.get("action") or "devices")
+                if action == "devices":
+                    devs, err = _adb_devices()
+                    self._json({"ok": True, "devices": devs, "error": err})
+                elif action == "clone":
+                    done, info = _adb_clone_once()
+                    self._json({"ok": True, "done": done, "info": info})
+                elif action == "shell":
+                    cmd = str(body.get("cmd") or "").strip()
+                    if not cmd:
+                        self._json({"ok": False, "error": "cmd bos"}, 400)
+                        return
+                    _adb_audit("shell", cmd)
+                    rc, out = _adb_run(["shell", cmd], timeout=int(body.get("timeout") or 60))
+                    self._json({"ok": rc == 0, "rc": rc, "output": out[:4000]})
+                elif action == "push":
+                    local = str(body.get("local") or "")
+                    remote = str(body.get("remote") or "/sdcard/")
+                    if not local or not Path(local).exists():
+                        self._json({"ok": False, "error": "yerel yol yok"}, 400)
+                        return
+                    _adb_audit("push", f"{local} -> {remote}")
+                    rc, out = _adb_run(["push", local, remote], timeout=180)
+                    self._json({"ok": rc == 0, "rc": rc, "output": out[:1000]})
+                else:
+                    self._json({"ok": False, "error": "bilinmeyen action"}, 400)
+            except Exception as e:
+                self._json({"ok": False, "error": str(e)}, 400)
             return
         if self.path.startswith("/api/command"):
             try:

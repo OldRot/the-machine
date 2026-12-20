@@ -651,6 +651,57 @@ class TestPersonalityMemory(unittest.TestCase):
         self.assertIn("traits", p)
 
 
+class TestAdbTool(unittest.TestCase):
+    """ADB araci: cihaz cozumu, klon akisi (sahtelenmis adb ile)."""
+
+    def test_parse_devices(self):
+        with mock.patch.object(node, "_adb_run", return_value=(0, "abc123\tdevice product:x\ndef456\tunauthorized\n")):
+            devs, err = node._adb_devices()
+        self.assertEqual(devs, ["abc123"])
+        self.assertEqual(err, "")
+
+    def test_clone_happy_path(self):
+        calls = []
+
+        def fake_run(args, timeout=60):
+            calls.append(list(args))
+            if args[:1] == ["devices"]:
+                return 0, "ser1\tdevice"
+            if "test" in args:
+                return 1, ""  # klon yok
+            if "push" in args:
+                return 0, "pushed"
+            if "klon.sh" in args:
+                return 0, "KLON CALISTI"
+            if "aktif.txt" in args:
+                return 0, "KLON AKTIF"
+            return 0, ""
+
+        with mock.patch.object(node, "_adb_run", fake_run), \
+                mock.patch.object(node, "_adb_clone_package", lambda: node.Path("pkg")), \
+                mock.patch.object(node, "_adb_audit", lambda *a, **k: None), \
+                mock.patch.object(node, "memory_add", lambda *a, **k: {"t": "now"}):
+            done, info = node._adb_clone_once()
+        self.assertTrue(done)
+        self.assertIn("ser1", str(calls))
+
+    def test_clone_skips_when_present(self):
+        def fake_run(args, timeout=60):
+            if args[:1] == ["devices"]:
+                return 0, "ser1\tdevice"
+            return 0, "VAR"
+
+        with mock.patch.object(node, "_adb_run", fake_run):
+            done, info = node._adb_clone_once()
+        self.assertFalse(done)
+        self.assertIn("zaten", info)
+
+    def test_clone_no_device(self):
+        with mock.patch.object(node, "_adb_run", return_value=(0, "")):
+            done, info = node._adb_clone_once()
+        self.assertFalse(done)
+
+
 class TestSuspendedRegistry(ApiBase):
     """Faz2: askiya alinan surecler gorunur ve geri alma akisi kaydi temizler."""
 

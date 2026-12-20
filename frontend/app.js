@@ -12,7 +12,7 @@ const el = {};
  'paneTitle','sumLine','viewEvents','eventList','viewProcs','actForm','actPid','actKind',
  'actStatus','confirmRow','confirmText','confirmYes','confirmNo','suspRow','procBody',
  'procTag','viewLog','logBody','chat','sayForm','sayInput','sayBtn',
- 'timelineTicks','timelineRange','fRules','fLast','fK1','clockTime','clockDate']
+ 'timelineTicks','timelineRange','initiativeLine','fRules','fLast','fK1','clockTime','clockDate']
   .forEach((id) => { el[id] = $(id); });
 
 const state = {
@@ -255,6 +255,8 @@ async function pollState() {
   const d = new Date();
   el.timelineRange.textContent = `${state.startedAt} → ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   el.fRules.textContent = data.rules_count ?? '–';
+  const lastInit = (data.initiatives || []).slice(-1)[0];
+  if (el.initiativeLine) el.initiativeLine.textContent = lastInit ? String(lastInit.text || '').slice(0, 60) : '–';
 
   renderProcs(data.processes || data.top || []);
   renderSuspended(data.suspended || []);

@@ -576,108 +576,24 @@ class TestChatHistory(unittest.TestCase):
             self.assertLessEqual(len(node.CHAT_HISTORY), node.CHAT_HISTORY_MAX)
 
 
-class _FakeOAIHandler(BaseHTTPRequestHandler):
-    """OpenAI uyumlu sahte /v1/chat/completions sunucusu."""
+class TestLocalOnlyChat(unittest.TestCase):
+    """Bulut kaldirildi: sohbet yalnizca yerel Ollama kullanir."""
 
-    seen = []
+    def test_no_cloud_backend_functions(self):
+        self.assertFalse(hasattr(node, "openai_generate"))
+        self.assertFalse(hasattr(node, "openai_generate_stream"))
 
-    def log_message(self, *a):
-        pass
-
-    def do_POST(self):
-        ln = int(self.headers.get("Content-Length") or 0)
-        body = json.loads(self.rfile.read(ln).decode())
-        type(self).seen.append({"path": self.path,
-                                "auth": self.headers.get("Authorization"),
-                                "body": body})
-        if body.get("stream"):
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
-            self.end_headers()
-            for part in ("Mer", "haba"):
-                self.wfile.write(("data: " + json.dumps({"choices": [{"delta": {"content": part}}]}) + "\n\n").encode())
-                self.wfile.flush()
-            self.wfile.write(b"data: [DONE]\n\n")
-        else:
-            out = json.dumps({"choices": [{"message": {"content": "Merhaba!"}}]}).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(out)))
-            self.end_headers()
-            self.wfile.write(out)
-
-
-class TestCloudChatBackend(unittest.TestCase):
-    """OpenAI uyumlu arka uc: yapilandirma, istek bicimi, akis, varsayilan."""
-
-    @classmethod
-    def setUpClass(cls):
-        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), _FakeOAIHandler)
-        cls.port = cls.srv.server_address[1]
-        cls.th = threading.Thread(target=cls.srv.serve_forever,
-                                  kwargs={"poll_interval": 0.02}, daemon=True)
-        cls.th.start()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.srv.shutdown()
-        cls.srv.server_close()
-        cls.th.join(timeout=5)
-
-    def setUp(self):
-        _FakeOAIHandler.seen = []
-        cfg = {"backend": "openai", "base_url": f"http://127.0.0.1:{self.port}/v1",
-               "model": "test-model", "api_key": "tkn"}
-        p = mock.patch.object(node, "_chat_cfg", lambda: dict(cfg))
-        p.start()
-        self.addCleanup(p.stop)
-
-    def test_openai_generate_request_shape(self):
-        self.assertEqual(node.openai_generate("selam"), "Merhaba!")
-        rec = _FakeOAIHandler.seen[0]
-        self.assertEqual(rec["path"], "/v1/chat/completions")
-        self.assertEqual(rec["auth"], "Bearer tkn")
-        self.assertEqual(rec["body"]["model"], "test-model")
-        self.assertEqual(rec["body"]["messages"][0]["content"], "selam")
-        self.assertFalse(rec["body"]["stream"])
-
-    def test_openai_stream_parses_sse(self):
-        self.assertEqual(list(node.openai_generate_stream("selam")), ["Mer", "haba"])
-        self.assertTrue(_FakeOAIHandler.seen[0]["body"]["stream"])
-
-    def test_llm_dispatch_to_openai(self):
-        self.assertEqual(node.llm_generate("selam"), "Merhaba!")
-        self.assertEqual(list(node.llm_generate_stream("selam")), ["Mer", "haba"])
-
-
-class TestChatConfig(unittest.TestCase):
-    """chat_config.local.json ve ortam degiskenleri (gercek _chat_cfg)."""
-
-    def _clean_env(self):
-        for k in ("THEMACHINE_CHAT_BACKEND", "THEMACHINE_CHAT_BASE",
-                  "THEMACHINE_CHAT_MODEL", "THEMACHINE_CHAT_KEY"):
-            os.environ.pop(k, None)
-
-    def test_local_config_file_read(self):
-        import tempfile
-        with tempfile.TemporaryDirectory() as d:
-            p = Path(d) / "chat_config.local.json"
-            p.write_text(json.dumps({"backend": "openai", "base_url": "http://x/v1",
-                                     "model": "m", "api_key": "k"}), encoding="utf-8")
-            with mock.patch.object(node, "BASE", Path(d)), \
-                    mock.patch.dict(os.environ, {}, clear=False):
-                self._clean_env()
-                cfg = node._chat_cfg()
-        self.assertEqual((cfg["backend"], cfg["model"], cfg["api_key"]), ("openai", "m", "k"))
-
-    def test_default_backend_is_ollama(self):
-        import tempfile
-        with tempfile.TemporaryDirectory() as d, \
-                mock.patch.object(node, "BASE", Path(d)), \
-                mock.patch.dict(os.environ, {}, clear=False):
-            self._clean_env()
-            cfg = node._chat_cfg()
+    def test_cfg_is_local_only(self):
+        cfg = node._chat_cfg()
         self.assertEqual(cfg["backend"], "ollama")
+        self.assertNotIn("api_key", cfg)
+        self.assertNotIn("base_url", cfg)
+
+    def test_llm_uses_ollama(self):
+        with mock.patch.object(node, "ollama_generate", return_value="yerel") as m:
+            self.assertEqual(node.llm_generate("selam"), "yerel")
+            self.assertEqual(m.call_args.kwargs["model"], node.CHAT_MODEL)
+
 
 
 class TestPersonalityMemory(unittest.TestCase):

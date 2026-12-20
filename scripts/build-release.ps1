@@ -15,7 +15,7 @@ Remove-Item -Recurse -Force .\dist\TheMachine -ErrorAction SilentlyContinue
 & $Python -m PyInstaller --noconfirm --clean TheMachine.spec
 if ($LASTEXITCODE -ne 0) { throw "pyinstaller failed" }
 
-foreach ($f in @('rules.json','commands.json','chat_config.local.json','personality.seed.json')) {
+foreach ($f in @('rules.json','commands.json','personality.seed.json')) {
   if (Test-Path $f) { Copy-Item $f "dist\TheMachine\$f" -Force }
 }
 if (Test-Path 'docs\turkce-sozluk.md') {
@@ -27,3 +27,4 @@ $exe = "dist\TheMachine\TheMachine.exe"
 if (!(Test-Path $exe)) { throw "build output missing" }
 $info = Get-Item $exe
 Write-Output "BUILD_OK $($info.FullName) $([math]::Round($info.Length/1MB,1))MB $($info.LastWriteTime)"
+

@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
@@ -71,6 +72,82 @@ class TestNormalizePs(unittest.TestCase):
         rc, out = node._host_run('powershell -NoProfile -Command "(Get-Process).Count"')
         self.assertEqual(rc, 0)
         self.assertTrue(out.strip().isdigit())
+
+
+class TestChatFallback(unittest.TestCase):
+    """Bulut sohbet 429/5xx/ulasilamaz -> yerel Ollama yedegi (makine durmaz)."""
+
+    @staticmethod
+    def _cfg(backend="openai"):
+        return {"backend": backend, "base_url": "http://bulut.example/v1",
+                "model": "bulut-modeli", "api_key": "anahtar"}
+
+    @staticmethod
+    def _http_err(code):
+        return urllib.error.HTTPError("http://bulut.example/v1", code, "hata", {}, None)
+
+    def test_429_falls_back_to_local(self):
+        with mock.patch.object(node, "_chat_cfg", return_value=self._cfg()), \
+                mock.patch.object(node, "openai_generate", side_effect=self._http_err(429)), \
+                mock.patch.object(node, "ollama_generate", return_value="YEREL") as mo, \
+                mock.patch.object(node, "log_line"):
+            out = node.llm_generate("test")
+        self.assertEqual(out, "YEREL")
+        mo.assert_called_once()
+        self.assertEqual(mo.call_args.kwargs.get("model") or mo.call_args.args[1], node.CHAT_MODEL)
+
+    def test_server_errors_fall_back(self):
+        for code in (500, 502, 503, 504):
+            with mock.patch.object(node, "_chat_cfg", return_value=self._cfg()), \
+                    mock.patch.object(node, "openai_generate", side_effect=self._http_err(code)), \
+                    mock.patch.object(node, "ollama_generate", return_value="YEREL"), \
+                    mock.patch.object(node, "log_line"):
+                self.assertEqual(node.llm_generate("test"), "YEREL", f"{code} dusede etmeli")
+
+    def test_auth_error_propagates(self):
+        # 401/403 gibi kalici hatalar gizilmemeli: yukariya sansin
+        with mock.patch.object(node, "_chat_cfg", return_value=self._cfg()), \
+                mock.patch.object(node, "openai_generate", side_effect=self._http_err(401)), \
+                mock.patch.object(node, "ollama_generate") as mo:
+            with self.assertRaises(urllib.error.HTTPError):
+                node.llm_generate("test")
+        mo.assert_not_called()
+
+    def test_unreachable_falls_back(self):
+        with mock.patch.object(node, "_chat_cfg", return_value=self._cfg()), \
+                mock.patch.object(node, "openai_generate",
+                                  side_effect=urllib.error.URLError("baglanti yok")), \
+                mock.patch.object(node, "ollama_generate", return_value="YEREL"), \
+                mock.patch.object(node, "log_line"):
+            self.assertEqual(node.llm_generate("test"), "YEREL")
+
+    def test_ollama_backend_untouched(self):
+        with mock.patch.object(node, "_chat_cfg", return_value=self._cfg(backend="ollama")), \
+                mock.patch.object(node, "ollama_generate", return_value="YEREL") as mo:
+            self.assertEqual(node.llm_generate("test"), "YEREL")
+        self.assertEqual(mo.call_args.kwargs.get("model"), "bulut-modeli")  # cfg modeli kullanilir
+
+    def test_stream_429_before_first_chunk_falls_back(self):
+        with mock.patch.object(node, "_chat_cfg", return_value=self._cfg()), \
+                mock.patch.object(node, "openai_generate_stream", side_effect=self._http_err(429)), \
+                mock.patch.object(node, "ollama_generate_stream",
+                                  return_value=iter(["YEREL", "!"])) as ms, \
+                mock.patch.object(node, "log_line"):
+            out = list(node.llm_generate_stream("test"))
+        self.assertEqual(out, ["YEREL", "!"])
+        ms.assert_called_once()
+
+    def test_stream_mid_failure_does_not_double(self):
+        # akis basladiktan sonra hata: yedege DUNME (kullanici ayni seyi iki kez gormesin)
+        def boom(*a, **k):
+            yield "parca"
+            raise self._http_err(429)
+        with mock.patch.object(node, "_chat_cfg", return_value=self._cfg()), \
+                mock.patch.object(node, "openai_generate_stream", side_effect=boom), \
+                mock.patch.object(node, "ollama_generate_stream") as ms:
+            with self.assertRaises(urllib.error.HTTPError):
+                list(node.llm_generate_stream("test"))
+        ms.assert_not_called()
 
 
 class TestAdbGate(unittest.TestCase):

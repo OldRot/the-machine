@@ -32,6 +32,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 from urllib.parse import parse_qs, urlsplit
 from collections import Counter, defaultdict
@@ -727,18 +728,52 @@ def openai_generate_stream(prompt, timeout=180):
             if delta.get("content"):
                 yield delta["content"]
 
+_CLOUD_FALLBACK_CODES = (429, 500, 502, 503, 504)
+
 def llm_generate(prompt, timeout=120):
-    """Secili sohbet arka ucuyla tek yanit uretir."""
-    if _chat_cfg()["backend"] == "openai":
-        return openai_generate(prompt, timeout=timeout)
-    return ollama_generate(prompt, model=_chat_cfg()["model"], timeout=timeout)
+    """Secili sohbet arka ucuyla tek yanit uretir.
+
+    Bulut 429/5xx/ulasilamaz ise YEREL Ollama'ya duser: organ turu bos gecmez,
+    makine kotu durumda calismaya devam eder (dusuk kalite ama canli).
+    """
+    cfg = _chat_cfg()
+    if cfg["backend"] == "openai":
+        try:
+            return openai_generate(prompt, timeout=timeout)
+        except urllib.error.HTTPError as e:
+            if e.code not in _CLOUD_FALLBACK_CODES:
+                raise
+            log_line(f"chat: bulut HTTP {e.code} -> yerel {CHAT_MODEL} yedegine dustum")
+        except urllib.error.URLError as e:
+            log_line(f"chat: bulut erisilemiyor ({e.reason}) -> yerel {CHAT_MODEL} yedegine dustum")
+        return ollama_generate(prompt, model=CHAT_MODEL, timeout=timeout)
+    return ollama_generate(prompt, model=cfg["model"], timeout=timeout)
 
 def llm_generate_stream(prompt, timeout=180):
-    """Secili sohbet arka ucuyla akisli yanit uretir."""
-    if _chat_cfg()["backend"] == "openai":
-        yield from openai_generate_stream(prompt, timeout=timeout)
-    else:
-        yield from ollama_generate_stream(prompt, model=_chat_cfg()["model"], timeout=timeout)
+    """Secili sohbet arka ucuyla akisli yanit uretir.
+
+    Ilk parca oncesi bulut 429/5xx/ulasilamaz hatasinda yerel Ollama'ya duser;
+    akis baslamissa hata yukariya yansir (cift cikti olmasin).
+    """
+    cfg = _chat_cfg()
+    if cfg["backend"] == "openai":
+        started = False
+        try:
+            for chunk in openai_generate_stream(prompt, timeout=timeout):
+                started = True
+                yield chunk
+            return
+        except urllib.error.HTTPError as e:
+            if started or e.code not in _CLOUD_FALLBACK_CODES:
+                raise
+            log_line(f"chat: bulut HTTP {e.code} -> akis yerel {CHAT_MODEL} yedegine dustu")
+        except urllib.error.URLError as e:
+            if started:
+                raise
+            log_line(f"chat: bulut erisilemiyor ({e.reason}) -> akis yerel {CHAT_MODEL} yedegine dustu")
+        yield from ollama_generate_stream(prompt, model=CHAT_MODEL, timeout=timeout)
+        return
+    yield from ollama_generate_stream(prompt, model=cfg["model"], timeout=timeout)
 
 FAST_MODEL = os.environ.get("THEMACHINE_FAST_MODEL", "qwen2.5:0.5b")
 

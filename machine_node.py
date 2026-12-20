@@ -1523,6 +1523,193 @@ def _host_run(cmd, timeout=120):
         pass
     return rc, out[:4000]
 
+def _agent_web(q=None, url=None):
+    """Ajansin web arastirmasi: bulgular dusuk guvenle (karantina) hafizaya girer."""
+    if os.environ.get("THEMACHINE_WEB", "1") == "0":
+        return ""
+    out = []
+    if q:
+        try:
+            results = _web_search(q)
+            if results:
+                lines = "; ".join(f"{r['title']} <{r['url']}> {r['snippet']}" for r in results)
+                memory_add("world", "web-search", f"Arama [{str(q)[:80]}]: " + lines[:900], trust=0.3)
+                out.append(lines[:600])
+        except Exception as e:
+            log_line(f"agent web arama hata: {e}")
+    if url:
+        try:
+            text = _web_fetch(url)
+            if text:
+                memory_add("world", "web-fetch", f"{str(url)[:200]} -> " + text[:800], trust=0.3)
+                out.append(text[:600])
+        except Exception as e:
+            log_line(f"agent web cekme hata: {e}")
+    return "\n".join(out)
+
+def _agent_host(cmd):
+    """Ajansin kendi sectigi host komutu (denetim kayitli, cikti hafizada)."""
+    c = str(cmd or "").strip()
+    if not c or os.environ.get("THEMACHINE_AGENT_CMDS", "1") == "0":
+        return ""
+    rc, out = _host_run(c, timeout=120)
+    rec = memory_add("self", "host-loop",
+                     f"Host komutu calistirdim: {c[:200]} -> rc={rc} {out[:300]}", trust=0.7)
+    INITIATIVES.append({"t": rec["t"], "text": "KOMUT: " + c[:60] + " -> " + (out or "")[:40],
+                        "important": False})
+    del INITIATIVES[:-10]
+    return out or ""
+
+def _agent_adb(cmd, devs):
+    """Ajansin kendi sectigi ADB komutu (geri alinamazlar kodda engelli)."""
+    c = str(cmd or "").strip()
+    if not c:
+        return ""
+    if not devs:
+        memory_add("self", "adb-loop", "ADB komutu istedim ama bagli cihaz yok: " + c[:100], trust=0.5)
+        return ""
+    low = c.lower()
+    hard_block = ("reboot", "wipe", "format", "factory_reset", "pm uninstall",
+                  "rm -rf /sdcard", "rm -rf /storage", "dd if=", "disable-verity")
+    if any(b in low for b in hard_block):
+        memory_add("self", "adb-loop", "Geri alinamaz ADB komutunu engelledim: " + c[:100], trust=1.0)
+        return ""
+    args = ["shell", c[6:]] if c.startswith("shell ") else c.split()
+    rc, out = _adb_run(args, timeout=60)
+    _adb_audit("agent-shell", c)
+    try:
+        with ADB_CMD_LOG.open("a", encoding="utf-8") as _f:
+            _f.write(json.dumps({"t": ts(), "cmd": c}, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+    rec2 = memory_add("self", "adb-loop", f"ADB calistirdim: {c} -> rc={rc} {out[:140]}", trust=0.8)
+    INITIATIVES.append({"t": rec2["t"], "text": "ADB: " + c[:60] + " -> " + (out or "")[:40],
+                        "important": False})
+    del INITIATIVES[:-10]
+    return out or ""
+
+# ---------------- bilişsel döngü: hedefler + çalışma alanı (Faz E) ----------------
+
+def _workspace_prompt():
+    """Çalışma alanı: aktif hedefler her istekte bağlama girer (sürekli zihnin çekirdeği)."""
+    try:
+        goals = _mem_store().active_goals(3)
+    except Exception:
+        return ""
+    if not goals:
+        return ""
+    lines = []
+    for g in goals:
+        lines.append(f"- ({g['drive']}, ilerleme %{g['progress']}, deneme {g['attempts']}) "
+                     f"{g['text']}" + (f" | son: {g['last_outcome'][:120]}" if g.get("last_outcome") else ""))
+    return "Şu an üzerinde çalıştığın hedefler:\n" + "\n".join(lines) + "\n"
+
+def _spawn_goal_from_finding(finding):
+    """Önemli bulgu aktif hedefe dönüşür (benzeri yoksa)."""
+    st = _mem_store()
+    key = str(finding)[:40].lower()
+    for g in st.active_goals(10):
+        if key in g["text"].lower():
+            return None
+    return st.add_goal(str(finding)[:240], drive="curiosity", priority=6.0)
+
+def _execute_agent_action(action_type, action):
+    if action_type == "web_search":
+        return _agent_web(q=action)
+    if action_type == "web_url":
+        return _agent_web(url=action)
+    if action_type == "host_cmd":
+        return _agent_host(action)
+    if action_type == "adb_cmd":
+        devs, _ = _adb_devices()
+        return _agent_adb(action, devs)
+    if action_type == "note":
+        memory_add("self", "cognitive", "Not: " + str(action)[:300], trust=0.7)
+        return str(action)
+    return ""
+
+def _llm_json(prompt):
+    try:
+        raw = llm_generate(prompt, timeout=120) or ""
+    except Exception:
+        return {}
+    m = re.search(r"\{.*\}", raw, re.S)
+    if not m:
+        return {}
+    try:
+        return json.loads(m.group(0))
+    except Exception:
+        return {}
+
+def _cognitive_once():
+    """Hedef sürücülü tur: hedef seç -> tek somut adım at -> sonucu ölç -> hedefi güncelle."""
+    st = _mem_store()
+    goals = st.active_goals(1)
+    if not goals:
+        data = _llm_json(
+            "MACHINE, bilgisayarın üzerinde çalışmak üzere tek bir araştırma/iyileştirme hedefi öner "
+            "ya da gerek yoksa none de. Yalnızca JSON: {\"goal\": \"<kısa hedef>\", \"drive\": "
+            "\"<curiosity|competence|continuity>\"} veya {\"none\": true}.")
+        if data.get("none") or not data.get("goal"):
+            return {"action": "none"}
+        g = st.add_goal(str(data["goal"])[:240], drive=str(data.get("drive") or "curiosity"), priority=5.0)
+        memory_add("self", "cognitive", "Yeni hedef belirledim: " + g["text"][:200], trust=0.7)
+        return {"action": "goal_created", "id": g["id"], "goal": g["text"]}
+    goal = goals[0]
+    try:
+        mems = "; ".join(r["text"][:150] for r in memory_search(goal["text"], 3))
+    except Exception:
+        mems = ""
+    data = _llm_json(
+        "Aktif hedefin: " + goal["text"] + (f"\nDetay: {goal['detail']}" if goal.get("detail") else "")
+        + f"\nİlerleme %{goal['progress']}, deneme {goal['attempts']}"
+        + (f"\nSon sonuç: {goal['last_outcome']}" if goal.get("last_outcome") else "")
+        + f"\nİlgili hafıza: {mems[:900]}\n"
+        "Bu hedefte atacağın TEK somut adımı seç ve yalnızca JSON döndür: "
+        "{\"action_type\": \"web_search|web_url|host_cmd|adb_cmd|note\", \"action\": \"<sorgu|url|powershell komutu|adb komutu|not>\", "
+        "\"expected\": \"<beklenen sonuç kısa>\"}")
+    atype = str(data.get("action_type") or "")
+    action = str(data.get("action") or "").strip()
+    if atype not in ("web_search", "web_url", "host_cmd", "adb_cmd", "note") or not action:
+        st.update_goal(goal["id"], attempts=int(goal["attempts"]) + 1,
+                       last_outcome="geçersiz adım önerisi atlandı")
+        return {"action": "invalid_step", "id": goal["id"]}
+    out = _execute_agent_action(atype, action) or ""
+    judge = _llm_json(
+        "Hedef: " + goal["text"] + f"\nAtılan adım ({atype}): {action[:300]}"
+        f"\nGözlenen sonuç: {out[:800] or '(boş)'}"
+        "\nYalnızca JSON döndür: {\"summary\": \"<kısa sonuç>\", \"progress_delta\": < -20..60 arası tam sayı >, "
+        "\"done\": true/false}")
+    try:
+        delta = max(-20, min(60, int(judge.get("progress_delta", 10 if out else 0))))
+    except Exception:
+        delta = 10 if out else 0
+    progress = max(0, min(100, int(goal["progress"]) + delta))
+    attempts = int(goal["attempts"]) + 1
+    done = bool(judge.get("done")) or progress >= 100
+    status = "completed" if done else ("blocked" if attempts >= 5 and progress <= 0 else None)
+    priority = None
+    if not done and attempts >= 3 and progress <= int(goal["progress"]):
+        priority = max(1.0, float(goal["priority"]) - 1.0)  # ilerlemeyen hedef soğur (hayal kırıklığı)
+    summary = str(judge.get("summary") or out[:200] or "adım atıldı").strip()[:300]
+    st.update_goal(goal["id"], status=status, progress=progress, attempts=attempts,
+                   last_outcome=summary, priority=priority)
+    memory_add("self", "cognitive",
+               f"Hedef adımı [{goal['text'][:80]}] {atype}: {summary} (ilerleme %{progress})", trust=0.8)
+    log_line(f"cognitive: hedef#{goal['id']} {atype} -> %{progress} {summary[:100]}")
+    return {"action": "step", "id": goal["id"], "type": atype, "progress": progress,
+            "status": status or "active", "summary": summary}
+
+def _cognitive_worker(interval_s):
+    import time as _t
+    _t.sleep(150)
+    while True:
+        try:
+            _cognitive_once()
+        except Exception as e:
+            log_line(f"cognitive hata: {e}")
+        _t.sleep(interval_s)
+
 def _curiosity_once():
     """Merak turu: son olaylara bak, gerekirse araştır, hafızaya yaz, bildir."""
     try:
@@ -1570,63 +1757,16 @@ def _curiosity_once():
         INITIATIVES.append(item)
         del INITIATIVES[:-10]
         log_line(f"curiosity: {finding[:160]}")
-        # Ajanin kendi inisiyatifiyle web arastirmasi (bulgular dusuk guvenle karantinada).
-        if os.environ.get("THEMACHINE_WEB", "1") != "0":
-            wq = str(data.get("web_search") or "").strip()
-            if wq:
-                try:
-                    results = _web_search(wq)
-                    if results:
-                        lines = "; ".join(f"{r['title']} <{r['url']}> {r['snippet']}" for r in results)
-                        memory_add("world", "web-search",
-                                   f"Arama [{wq[:80]}]: " + lines[:900], trust=0.3)
-                except Exception as e:
-                    log_line(f"agent web arama hata: {e}")
-            wu = str(data.get("web_url") or "").strip()
-            if wu:
-                try:
-                    text = _web_fetch(wu)
-                    if text:
-                        memory_add("world", "web-fetch", f"{wu[:200]} -> " + text[:800], trust=0.3)
-                except Exception as e:
-                    log_line(f"agent web cekme hata: {e}")
-        # Ajanin kendi sectigi host komutu (denetim kayitli).
-        hc = str(data.get("host_cmd") or "").strip()
-        if hc and os.environ.get("THEMACHINE_AGENT_CMDS", "1") != "0":
+        if item["important"]:
             try:
-                rc, out = _host_run(hc, timeout=120)
-                rec3 = memory_add("self", "host-loop",
-                                  f"Host komutu calistirdim: {hc[:200]} -> rc={rc} {out[:300]}", trust=0.7)
-                INITIATIVES.append({"t": rec3["t"], "text": "KOMUT: " + hc[:60] + " -> " + (out or "")[:40],
-                                    "important": False})
-                del INITIATIVES[:-10]
-            except Exception as e:
-                log_line(f"agent host komutu hata: {e}")
-        # Ajanin kendi secimiyle ADB komutu calistirmasi (tek komut, denetimli).
-        adb_cmd = str(data.get("adb_cmd") or "").strip()
-        if adb_cmd:
-            if not devs:
-                memory_add("self", "adb-loop", "ADB komutu istedim ama bagli cihaz yok: " + adb_cmd[:100], trust=0.5)
-            else:
-                low = adb_cmd.lower()
-                hard_block = ("reboot", "wipe", "format", "factory_reset", "pm uninstall",
-                              "rm -rf /sdcard", "rm -rf /storage", "dd if=", "disable-verity")
-                if any(b in low for b in hard_block):
-                    memory_add("self", "adb-loop", "Geri alinamaz ADB komutunu engelledim: " + adb_cmd[:100], trust=1.0)
-                else:
-                    args = ["shell", adb_cmd[6:]] if adb_cmd.startswith("shell ") else adb_cmd.split()
-                    rc, out = _adb_run(args, timeout=60)
-                    _adb_audit("agent-shell", adb_cmd)
-                    try:
-                        with ADB_CMD_LOG.open("a", encoding="utf-8") as _f:
-                            _f.write(json.dumps({"t": ts(), "cmd": adb_cmd}, ensure_ascii=False) + "\n")
-                    except Exception:
-                        pass
-                    rec2 = memory_add("self", "adb-loop",
-                                      f"ADB calistirdim: {adb_cmd} -> rc={rc} {out[:140]}", trust=0.8)
-                    INITIATIVES.append({"t": rec2["t"], "text": "ADB: " + adb_cmd[:60] + " -> " + (out or "")[:40],
-                                        "important": False})
-                    del INITIATIVES[:-10]
+                _spawn_goal_from_finding(finding)
+            except Exception:
+                pass
+        # Ajanin kendi inisiyatifiyle web arastirmasi + host komutu + ADB (denetimli).
+        _agent_web(q=str(data.get("web_search") or "").strip() or None,
+                   url=str(data.get("web_url") or "").strip() or None)
+        _agent_host(data.get("host_cmd"))
+        _agent_adb(data.get("adb_cmd"), devs)
     except Exception as e:
         log_line(f"curiosity hata: {e}")
     # ADB: klon + iki cihaz arasi aktarim (cihaz bagliyken; yoksa sessizce atlanir)
@@ -1660,6 +1800,7 @@ def _chat_prompt(text):
     hints = _command_hints()
     pers = _personality_prompt()
     mem = _memory_prompt(text)
+    ws = _workspace_prompt()
     backend = _chat_cfg()["backend"]
     _bk = _chat_cfg()["backend"]
     backend_note = ("Not: Su anki sohbet arka ucu BULUT tabanlidir (" + str(_chat_cfg().get("model") or "") + "); "
@@ -1689,6 +1830,7 @@ def _chat_prompt(text):
             + (("T.C. KURALLARI (her zaman geçerli):\n" + _sozluk_text() + "\n") if _sozluk_text() else "")
             + "İyi yanıt örneği: \"Merhaba! Ben MACHINE, bu bilgisayarda çalışan yerel asistanınım. Ne yapmamı istersin?\"\n"
             + (mem if mem else "")
+            + (ws if ws else "")
             + "\n" + (("ÖNCEKİ KONUŞMA (yalnız bağlam içindir; üslup kuralları her zaman geçerli):\n" + ctx + "\n") if ctx else "")
             + "KULLANICI:\n" + str(text) + "\n\nMACHINE:")
 
@@ -2628,6 +2770,12 @@ def cmd_serve(args):
         dream_s = 900
     if dream_s > 0:
         threading.Thread(target=_dream_worker, args=(dream_s,), daemon=True).start()
+    try:
+        cog_s = int(os.environ.get("THEMACHINE_COG_S", "300"))
+    except Exception:
+        cog_s = 300
+    if cog_s > 0:
+        threading.Thread(target=_cognitive_worker, args=(cog_s,), daemon=True).start()
     log_line(f"startup v={VERSION} pid={os.getpid()} port={args.port} admin={is_admin()}")
     srv = ThreadingHTTPServer(("127.0.0.1", int(args.port)), NodeHandler)
     print(f"MACHINE NODE API http://127.0.0.1:{args.port} adresinde dinliyor (Ctrl+C ile durdur)")

@@ -44,6 +44,12 @@ CREATE TABLE IF NOT EXISTS messages(
 CREATE TABLE IF NOT EXISTS memory_entities(
   memory_id INTEGER NOT NULL, entity_id INTEGER NOT NULL,
   PRIMARY KEY(memory_id, entity_id));
+CREATE TABLE IF NOT EXISTS goals(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, t TEXT NOT NULL, text TEXT NOT NULL,
+  drive TEXT NOT NULL DEFAULT 'curiosity', detail TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'active', priority REAL NOT NULL DEFAULT 5.0,
+  progress INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
+  last_outcome TEXT, updated_t TEXT);
 CREATE TABLE IF NOT EXISTS changes(
   id INTEGER PRIMARY KEY AUTOINCREMENT, t TEXT NOT NULL, kind TEXT NOT NULL,
   target TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '',
@@ -579,6 +585,60 @@ class MemoryStore:
                      time.strftime("%Y-%m-%d %H:%M:%S %z"), int(change_id)))
                 con.commit()
                 return self.get_change(change_id)
+            finally:
+                con.close()
+
+    # ---------------- hedefler / çalışma alanı (Faz E) ----------------
+    _GOAL_KEYS = ("id", "t", "text", "drive", "detail", "status", "priority",
+                  "progress", "attempts", "last_outcome", "updated_t")
+
+    def _now(self):
+        return time.strftime("%Y-%m-%d %H:%M:%S %z")
+
+    def add_goal(self, text, drive="curiosity", priority=5.0, detail=""):
+        with _LOCK:
+            con = self._connect()
+            try:
+                now = self._now()
+                cur = con.execute(
+                    "INSERT INTO goals(t,text,drive,detail,priority,updated_t) VALUES(?,?,?,?,?,?)",
+                    (now, str(text)[:300], str(drive), str(detail)[:1000], float(priority), now))
+                con.commit()
+                return self.get_goal(cur.lastrowid)
+            finally:
+                con.close()
+
+    def get_goal(self, goal_id):
+        con = self._connect()
+        try:
+            r = con.execute(f"SELECT {','.join(self._GOAL_KEYS)} FROM goals WHERE id=?",
+                            (int(goal_id),)).fetchone()
+            return _row(r, self._GOAL_KEYS) if r else None
+        finally:
+            con.close()
+
+    def active_goals(self, limit=5):
+        con = self._connect()
+        try:
+            rows = con.execute(
+                f"SELECT {','.join(self._GOAL_KEYS)} FROM goals WHERE status='active' "
+                "ORDER BY priority DESC, updated_t ASC LIMIT ?", (int(limit),)).fetchall()
+            return [_row(r, self._GOAL_KEYS) for r in rows]
+        finally:
+            con.close()
+
+    def update_goal(self, goal_id, status=None, progress=None, attempts=None,
+                    last_outcome=None, priority=None):
+        with _LOCK:
+            con = self._connect()
+            try:
+                con.execute(
+                    "UPDATE goals SET status=COALESCE(?,status), progress=COALESCE(?,progress), "
+                    "attempts=COALESCE(?,attempts), last_outcome=COALESCE(?,last_outcome), "
+                    "priority=COALESCE(?,priority), updated_t=? WHERE id=?",
+                    (status, progress, attempts, last_outcome, priority, self._now(), int(goal_id)))
+                con.commit()
+                return self.get_goal(goal_id)
             finally:
                 con.close()
 

@@ -106,6 +106,12 @@ def start_api(mn):
         _ds = 900
     if _ds > 0:
         threading.Thread(target=mn._dream_worker, args=(_ds,), daemon=True).start()
+    try:
+        _cg = int(_os.environ.get("THEMACHINE_COG_S", "300"))
+    except Exception:
+        _cg = 300
+    if _cg > 0:
+        threading.Thread(target=mn._cognitive_worker, args=(_cg,), daemon=True).start()
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv
 

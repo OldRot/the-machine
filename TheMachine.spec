@@ -1,6 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 
-datas = [('frontend', 'frontend'), ('machine_tts.py', '.')]
+datas = [('frontend', 'frontend'), ('machine_tts.py', '.'), ('personality.seed.json', '.'), ('docs/turkce-sozluk.md', 'docs')]
 binaries = []
 hiddenimports = []
 

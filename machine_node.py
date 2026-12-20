@@ -803,12 +803,137 @@ def _sozluk_text():
             return _SOZLUK_CACHE.get("text", "")
     return _SOZLUK_CACHE.get("text", "")
 
+# ---------------------------- kişilik + kalıcı hafıza + merak ----------------------------
+
+PERSONALITY_PATH = DATA / "personality.json"
+MEMORY_PATH = DATA / "memory.jsonl"
+INITIATIVES = []  # son inisiyatif kayıtları (panelde gösterilir)
+
+def load_personality():
+    """Kişilik: DATA/personality.json varsa o, yoksa repo tohumu kopyalanır."""
+    seed = BASE / "personality.seed.json"
+    if not PERSONALITY_PATH.exists() and seed.exists():
+        try:
+            PERSONALITY_PATH.parent.mkdir(parents=True, exist_ok=True)
+            PERSONALITY_PATH.write_text(seed.read_text(encoding="utf-8"), encoding="utf-8")
+        except Exception:
+            pass
+    try:
+        return json.loads(PERSONALITY_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        try:
+            return json.loads(seed.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+
+def save_personality(p):
+    """Kişiliği yazar (kendisi de yazabilir; audit silme yasağı çekirdektedir)."""
+    try:
+        PERSONALITY_PATH.parent.mkdir(parents=True, exist_ok=True)
+        PERSONALITY_PATH.write_text(json.dumps(p, ensure_ascii=False, indent=2), encoding="utf-8")
+        return True
+    except Exception:
+        return False
+
+def _personality_prompt():
+    p = load_personality()
+    if not p:
+        return ""
+    parts = [f"Kimliğin: {p.get('identity', 'MACHINE')}."]
+    if p.get("traits"):
+        parts.append("Özelliklerin: " + ", ".join(p["traits"]) + ".")
+    if p.get("speech"):
+        parts.append("Konuşma biçimin: " + str(p["speech"]) + ".")
+    if p.get("curiosity"):
+        parts.append("Merakın: " + str(p["curiosity"]) + ".")
+    if p.get("initiative"):
+        parts.append("İnisiyatifin: " + str(p["initiative"]) + ".")
+    if p.get("development"):
+        parts.append("Gelişimin: " + str(p["development"]) + ".")
+    return " ".join(parts)
+
+def memory_add(kind, source, text, trust=0.7):
+    """Kalıcı hafızaya kaynak etiketli kayıt ekler (eklemeli dosya)."""
+    rec = {"t": ts(), "kind": str(kind), "source": str(source), "text": str(text)[:1000], "trust": float(trust)}
+    try:
+        MEMORY_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with MEMORY_PATH.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        return rec
+    except Exception:
+        return rec
+
+def memory_recent(n=12):
+    try:
+        lines = MEMORY_PATH.read_text(encoding="utf-8").splitlines()[-400:]
+        out = []
+        for line in lines:
+            try:
+                out.append(json.loads(line))
+            except Exception:
+                continue
+        return out[-n:]
+    except Exception:
+        return []
+
+def _memory_prompt():
+    recs = memory_recent(10)
+    if not recs:
+        return ""
+    lines = [f"- [{r.get('kind')}/{r.get('source')}] {r.get('text', '')}" for r in recs]
+    return "Kalıcı hafızandan son kayıtlar:\n" + "\n".join(lines) + "\n"
+
+def _curiosity_once():
+    """Merak turu: son olaylara bak, gerekirse araştır, hafızaya yaz, bildir."""
+    try:
+        with NODE_LOCK:
+            evs = list(NODE_STATE.get("events", []))[-12:]
+            summ = dict(NODE_STATE.get("summary") or {})
+        if not evs and not summ:
+            return
+        feed = "\n".join(f"- {e.get('severity')}: {e.get('title')}" for e in evs)
+        prompt = (
+            _personality_prompt() + "\nSon sistem olayları:\n" + (feed or "- (yok)") + "\n"
+            "Sistem özeti: " + json.dumps(summ, ensure_ascii=False)[:800] + "\n"
+            "Bu olaylarda dikkat çekici, araştırılmaya değer bir şey var mı? "
+            "Varsa tek kısa hipotez ve yapılacak araştırmayı söyle. "
+            'Yalnızca JSON döndür: {"finding": "<kısa bulgu veya null>", "important": true/false, "speak": "<bir cümlelik sesli özet veya boş>"}'
+        )
+        raw = llm_generate(prompt, timeout=120)
+        m = re.search(r"\{.*\}", raw or "", re.S)
+        if not m:
+            return
+        data = json.loads(m.group(0))
+        finding = (data.get("finding") or "").strip()
+        if not finding:
+            return
+        rec = memory_add("world", "curiosity-loop", finding, trust=0.6)
+        item = {"t": rec["t"], "text": finding, "important": bool(data.get("important")),
+                "speak": str(data.get("speak") or "").strip()}
+        INITIATIVES.append(item)
+        del INITIATIVES[:-10]
+        log_line(f"curiosity: {finding[:160]}")
+        if item["important"] and item["speak"] and os.environ.get("THEMACHINE_PROACTIVE_SPEAK", "1") != "0":
+            threading.Thread(target=_speak_guard, args=(_first_sentence(item["speak"]),), daemon=True).start()
+    except Exception as e:
+        log_line(f"curiosity hata: {e}")
+
+def _curiosity_worker(interval_s):
+    import time as _t
+    # Açılışta hemen değil; sistem otursun diye kısa bekle.
+    _t.sleep(30)
+    while True:
+        _curiosity_once()
+        _t.sleep(interval_s)
+
 def _chat_prompt(text):
     with CHAT_LOCK:
         hist = list(CHAT_HISTORY)
     ctx = "".join(("KULLANICI" if r == "user" else "MACHINE") + ": " + t + "\n" for r, t in hist)
     hints = _command_hints()
-    return ("Sen MACHINE'sin: kullanıcının kendi bilgisayarında çalışan yerel bir operatör asistanısın.\n"
+    pers = _personality_prompt()
+    mem = _memory_prompt()
+    return ((pers + "\n") if pers else "") + ("Sen MACHINE'sin: kullanıcının kendi bilgisayarında çalışan yerel bir operatör asistanısın.\n"
             "Türkçeyi doğru imla ve dilbilgisiyle kullan; uydurma kelime veya çekim üretme.\n"
             "Kısa, net ve samimi ol: en fazla 2-3 cümle yaz, kendini tekrar etme.\n"
             "Sen metin tabanlı bir asistansın: uygulama açamaz, pencere kapatamaz, süreç yönetemezsin. "
@@ -825,6 +950,7 @@ def _chat_prompt(text):
             "(3) Yabancı kelime var mı? (4) Her kelime doğru çekimlenmiş mi? Hata görürsen düzelt.\n"
             + (("T.C. KURALLARI (her zaman geçerli):\n" + _sozluk_text() + "\n") if _sozluk_text() else "")
             + "İyi yanıt örneği: \"Merhaba! Ben MACHINE, bu bilgisayarda çalışan yerel asistanınım. Ne yapmamı istersin?\"\n"
+            + (mem if mem else "")
             + "\n" + (("ÖNCEKİ KONUŞMA (yalnız bağlam içindir; üslup kuralları her zaman geçerli):\n" + ctx + "\n") if ctx else "")
             + "KULLANICI:\n" + str(text) + "\n\nMACHINE:")
 
@@ -1486,7 +1612,12 @@ class NodeHandler(BaseHTTPRequestHandler):
             with K1_LOCK:
                 data["k1"] = dict(K1_STATE)
             data["admin"] = {"is_admin": is_admin(), "pid": os.getpid(), "exe": sys.executable}
+            data["personality"] = load_personality()
+            data["initiatives"] = list(INITIATIVES)[-5:]
             self._json(data)
+        elif self.path.startswith("/api/personality"):
+            self._json({"personality": load_personality(), "memory_recent": memory_recent(20),
+                        "initiatives": list(INITIATIVES)[-10:]})
         elif self.path.startswith("/api/events"):
             with NODE_LOCK:
                 evs = list(NODE_STATE.get("events", []))
@@ -1729,6 +1860,12 @@ def cmd_serve(args):
     etw_worker.start()
     k1_worker = threading.Thread(target=_k1_worker, daemon=True)
     k1_worker.start()
+    try:
+        curiosity_s = int(os.environ.get("THEMACHINE_CURIOSITY_S", "600"))
+    except Exception:
+        curiosity_s = 600
+    if curiosity_s > 0:
+        threading.Thread(target=_curiosity_worker, args=(curiosity_s,), daemon=True).start()
     log_line(f"startup v={VERSION} pid={os.getpid()} port={args.port} admin={is_admin()}")
     srv = ThreadingHTTPServer(("127.0.0.1", int(args.port)), NodeHandler)
     print(f"MACHINE NODE API http://127.0.0.1:{args.port} adresinde dinliyor (Ctrl+C ile durdur)")

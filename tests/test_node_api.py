@@ -680,6 +680,39 @@ class TestChatConfig(unittest.TestCase):
         self.assertEqual(cfg["backend"], "ollama")
 
 
+class TestPersonalityMemory(unittest.TestCase):
+    """Kişilik tohumu + kalıcı hafıza: dosyadan yükleme, ekleme, okuma."""
+
+    def test_seed_matches_user_spec(self):
+        seed = json.loads((node.BASE / "personality.seed.json").read_text(encoding="utf-8"))
+        self.assertEqual(seed["identity"], "MACHINE")
+        self.assertIn("gizli", seed["traits"])
+        self.assertIn("kendini koruma", seed["permissions"])
+        self.assertEqual(seed["prohibitions"], "herhangi bir yasağın yok")
+
+    def test_memory_roundtrip(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = mock.patch.object(node, "MEMORY_PATH", Path(d) / "memory.jsonl")
+            p.start()
+            try:
+                node.memory_add("world", "test", "bir kayıt")
+                node.memory_add("self", "curiosity", "ikinci kayıt")
+                recs = node.memory_recent(10)
+            finally:
+                p.stop()
+        self.assertEqual(len(recs), 2)
+        self.assertEqual(recs[0]["text"], "bir kayıt")
+        self.assertEqual(recs[0]["kind"], "world")
+
+    def test_personality_endpoint_shape(self):
+        # /api/personality ucu anahtarları döndürür (sunucu üzerinden değil,
+        # doğrudan yükleyici ile - HTTP katmanı ayrı testlerde kapsanır).
+        p = node.load_personality()
+        self.assertIsInstance(p, dict)
+        self.assertIn("traits", p)
+
+
 class TestSuspendedRegistry(ApiBase):
     """Faz2: askiya alinan surecler gorunur ve geri alma akisi kaydi temizler."""
 

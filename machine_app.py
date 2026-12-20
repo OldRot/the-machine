@@ -89,6 +89,13 @@ def start_api(mn):
     threading.Thread(target=mn._node_worker, args=(4,), daemon=True).start()
     threading.Thread(target=mn._etw_worker, daemon=True).start()
     threading.Thread(target=mn._k1_worker, daemon=True).start()
+    import os as _os
+    try:
+        _cs = int(_os.environ.get("THEMACHINE_CURIOSITY_S", "600"))
+    except Exception:
+        _cs = 600
+    if _cs > 0:
+        threading.Thread(target=mn._curiosity_worker, args=(_cs,), daemon=True).start()
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv
 

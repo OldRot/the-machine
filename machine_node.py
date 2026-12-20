@@ -1205,6 +1205,16 @@ def apply_personality_change(change_id):
     ok, err = _validate_personality_updates(updates)
     if not ok:
         return st.set_change(change_id, "rejected", note=err)
+    # no-op koruması: içerik değişmiyorsa bu kendi-kendini-geliştirme değildir
+    # (boş değişiklik ilerleme sayacını şişirmesin; #15 deseni: açıklama başka, payload aynı)
+    try:
+        _cur0 = load_personality()
+        _probe = dict(_cur0)
+        _probe.update(updates)
+        if _probe == _cur0:
+            return st.set_change(change_id, "rejected", note="no-op: icerik aynen kaldi")
+    except Exception:
+        pass  # karşılanamıyorsa ölçüm kapısı eski gibi çalışmaya devam eder
     before = _metric_checks()
     existed = PERSONALITY_PATH.exists()
     backup = PERSONALITY_PATH.read_bytes() if existed else None

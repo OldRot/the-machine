@@ -64,6 +64,18 @@ class TestPersonalityGate(unittest.TestCase):
         self.assertEqual(out["status"], "rejected")
         self.assertEqual(self.pers.read_text(encoding="utf-8"), orig)
 
+    def test_noop_change_rejected_without_metrics(self):
+        # boş değişiklik (içerik aynen kalıyor) kendi-kendini-geliştirme sayılamaz
+        orig = self.pers.read_text(encoding="utf-8")
+        rec = node.propose_personality_change({"speech": "kisa"}, "aynen ayni icerik")
+        self.assertEqual(rec["status"], "proposed")
+        with mock.patch.object(node, "_metric_checks") as mm:
+            out = node.apply_personality_change(rec["id"])
+        self.assertEqual(out["status"], "rejected")
+        self.assertIn("no-op", out["note"])
+        self.assertEqual(self.pers.read_text(encoding="utf-8"), orig)  # dosyaya dokunulmadi
+        mm.assert_not_called()  # boş değişiklik ölçüm (2x20 test) harcamaz
+
     def test_validation_rejects_identity_and_bad_types(self):
         rec = node.propose_personality_change({"identity": "BASKA"}, "kimlik degistir")
         self.assertEqual(rec["status"], "rejected")

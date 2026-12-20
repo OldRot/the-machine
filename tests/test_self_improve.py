@@ -1,4 +1,5 @@
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -193,6 +194,48 @@ class TestCodeImproveRouting(unittest.TestCase):
             out = node._code_improve_once()
         self.assertEqual(out["action"], "rejected")
         self.assertEqual(out["detail"], "yama eslesmedi")
+
+
+class TestPythonExeResolver(unittest.TestCase):
+    """Olcum, servis modunda (sys.executable=pythonservice.exe) bile unittest kosabilmeli."""
+
+    def test_is_real_python_name_logic(self):
+        self.assertTrue(node._is_real_python(r"C:\Py\python.exe"))
+        self.assertTrue(node._is_real_python(r"C:\Py\pythonw.exe"))
+        self.assertTrue(node._is_real_python(r"C:\Py\python3.exe"))
+        self.assertFalse(node._is_real_python(r"C:\Py\pythonservice.exe"))
+        self.assertFalse(node._is_real_python(""))
+        self.assertFalse(node._is_real_python(None))
+
+    def test_python_exe_runs(self):
+        import subprocess as sp
+        exe = node._python_exe()
+        self.assertTrue(node._is_real_python(exe) or exe == sys.executable)
+        r = sp.run([exe, "-c", "print(42)"], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.stdout.strip(), "42")
+
+    def test_run_tests_uses_resolved_python(self):
+        fake = mock.Mock()
+        fake.returncode = 0
+        fake.stdout = "Ran 3 tests in 0.1s\n\nOK\n"
+        fake.stderr = ""
+        with mock.patch.object(node, "_python_exe", return_value="FAKEPY.exe"), \
+                mock.patch.object(node.subprocess, "run", return_value=fake) as mr:
+            passed, failed = node._run_tests(Path("."))
+        self.assertEqual((passed, failed), (3, 0))
+        self.assertEqual(mr.call_args.args[0][0], "FAKEPY.exe")
+
+    def test_run_tests_unparseable_output_logs(self):
+        fake = mock.Mock()
+        fake.returncode = 1
+        fake.stdout = "pythonservice: bilinmeyen secenek"
+        fake.stderr = ""
+        with mock.patch.object(node, "_python_exe", return_value="FAKEPY.exe"), \
+                mock.patch.object(node.subprocess, "run", return_value=fake), \
+                mock.patch.object(node, "log_line") as ml:
+            passed, failed = node._run_tests(Path("."))
+        self.assertEqual((passed, failed), (0, -1))
+        ml.assert_called_once()  # sessiz basarisizlik yok: neden loglanmali
 
 
 if __name__ == "__main__":

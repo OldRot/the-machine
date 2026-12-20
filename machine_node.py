@@ -1069,11 +1069,43 @@ def _dream_worker(interval_s):
 _PERSONALITY_EDITABLE = {"traits", "speech", "curiosity", "initiative", "development"}
 _LIST_FIELDS = {"traits", "permissions"}
 
+_REAL_PY_NAMES = ("python.exe", "python3.exe", "pythonw.exe")
+
+def _is_real_python(p):
+    """pythonservice.exe gibi sarmalayicilari ele: yalnizca gercek python.exe adlari."""
+    try:
+        return Path(str(p)).name.lower() in _REAL_PY_NAMES
+    except Exception:
+        return False
+
+def _python_exe():
+    """Gercek Python yorumlayicisini cozumle.
+
+    Servis modunda sys.executable pythonservice.exe'dir ve '-m unittest'
+    kosamaz; bu yuzden olcumler sessizce kosalamaz halize gelirdi. Onceki
+    adaylar: sys.executable, sys._base_executable, PATH'teki python, ve
+    pythonservice.exe'in yanindaki python.exe (aynı Python312 dizini).
+    """
+    cands = [sys.executable, getattr(sys, "_base_executable", "") or ""]
+    try:
+        import shutil as _sh
+        cands += [_sh.which("python") or "", _sh.which("python3") or ""]
+    except Exception:
+        pass
+    try:
+        cands.append(str(Path(sys.executable).parent / "python.exe"))
+    except Exception:
+        pass
+    for c in cands:
+        if c and _is_real_python(c):
+            return c
+    return sys.executable
+
 def _run_tests(cwd, modules=None, timeout=240):
     """BASE altında unittest koşar; (passed, failed) döndürür, koşulamazsa (0, -1)."""
     if getattr(sys, "frozen", False):
         return 0, -1
-    args = [sys.executable, "-B", "-m", "unittest"]  # -B: bayat .pyc yeniden kullanilmez
+    args = [_python_exe(), "-B", "-m", "unittest"]  # -B: bayat .pyc yeniden kullanilmez
     if modules:
         args += list(modules)
     else:
@@ -1083,11 +1115,19 @@ def _run_tests(cwd, modules=None, timeout=240):
     try:
         r = subprocess.run(args, cwd=str(cwd), capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=timeout, env=env)
-    except Exception:
+    except Exception as e:
+        try:
+            log_line(f"test kosulamadi (surec hatasi): {e}")
+        except Exception:
+            pass
         return 0, -1
     out = (r.stderr or "") + (r.stdout or "")
     m = re.search(r"Ran (\d+) tests?", out)
     if not m:
+        try:
+            log_line("test kosulamadi (cikti cozulemedi): " + out[-200:].replace("\n", " "))
+        except Exception:
+            pass
         return 0, -1
     total = int(m.group(1))
     mf = re.search(r"FAILED \(failures=(\d+)(?:, errors=(\d+))?\)", out)
@@ -1248,7 +1288,7 @@ def test_code_change(change_id):
     finally:
         _sh.rmtree(box, ignore_errors=True)
     if failed == -1:
-        return st.set_change(change_id, "proposed", note="olcum kosulamadi (frozen?)")
+        return st.set_change(change_id, "proposed", note="olcum kosulamadi (ayrinti machine.log)")
     status = "tested_ok" if failed == 0 and passed > 0 else "tested_fail"
     return st.set_change(change_id, status,
                          metric_after=json.dumps({"tests_passed": passed, "tests_failed": failed}),

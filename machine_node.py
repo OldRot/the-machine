@@ -893,10 +893,85 @@ def memory_search(query, limit=10):
 
 def _memory_prompt(query=None):
     recs = memory_search(query, 8) if query else memory_recent(10)
+    try:  # en güncel özetler bağlama her zaman girer (Faz B)
+        have = {r.get("id") for r in recs}
+        for r in _mem_store().recent_by_kind("summary", 2):
+            if r.get("id") not in have:
+                recs.append(r)
+    except Exception:
+        pass
     if not recs:
         return ""
     lines = [f"- [{r.get('kind')}/{r.get('source')}] {r.get('text', '')}" for r in recs]
     return "Kalıcı hafızandan ilgili kayıtlar:\n" + "\n".join(lines) + "\n"
+
+def _summarize_lines(blob):
+    """Ham kayıt/mesaj kümesinden kısa olgu satırları üretir (LLM); hata -> []."""
+    prompt = ("Aşağıdaki kayıtları kısa ve kalıcı olgu satırlarına özetle. Kurallar: yalnızca verilenlere dayan, "
+              "hiçbir şey uydurma; her satır tek bir olgu olsun; en fazla 8 satır; giriş cümlesi yazma; "
+              "her satır '- ' ile başlasın. Dil: Türkçe.\n\nKAYITLAR:\n" + str(blob)[:6000])
+    try:
+        raw = llm_generate(prompt, timeout=120) or ""
+    except Exception:
+        return []
+    out = []
+    for line in raw.splitlines():
+        s = line.strip().lstrip("-•* ").strip()
+        if len(s) >= 8:
+            out.append(s[:1000])
+    return out[:8]
+
+def _consolidate_once():
+    """Rüya/özetleme turu: eski sohbeti + ham hafızayı özet bilgiye çevirir.
+
+    Ham kayıtlar silinmez; consolidated işaretlenir, özetler kind='summary' olur.
+    Dönen: bu turda eklenen özet satır sayısı.
+    """
+    st = _mem_store()
+    did = 0
+    try:
+        msgs = st.messages_unsummarized(keep_last=CHAT_HISTORY_MAX, limit=40)
+        if msgs:
+            blob = "\n".join(f"{m['role']}: {m['text']}" for m in msgs)
+            lines = _summarize_lines(blob)
+            if lines:
+                for ln in lines:
+                    st.add("summary", "chat-summary", ln, trust=0.75)
+                    did += 1
+                st.mark_messages_summarized(msgs[-1]["id"])
+                seen_sess = []
+                for m in msgs:
+                    if m.get("session_id") not in seen_sess:
+                        seen_sess.append(m.get("session_id"))
+                for sid in seen_sess:
+                    st.set_session_summary(sid, " | ".join(lines)[:900])
+    except Exception as e:
+        log_line(f"dream chat-ozeti hata: {e}")
+    try:
+        batch = st.unconsolidated(20)
+        if len(batch) >= 3:
+            blob = "\n".join(f"[{r['kind']}/{r['source']}] {r['text']}" for r in batch)
+            lines = _summarize_lines(blob)
+            if lines:
+                for ln in lines:
+                    st.add("summary", "dream-loop", ln, trust=0.8)
+                    did += 1
+                st.mark_consolidated([r["id"] for r in batch])
+    except Exception as e:
+        log_line(f"dream hafiza-ozeti hata: {e}")
+    if did:
+        log_line(f"dream: {did} ozet satiri islendi")
+    return did
+
+def _dream_worker(interval_s):
+    import time as _t
+    _t.sleep(90)  # açılışta hemen değil; merak döngüsü önce bassın
+    while True:
+        try:
+            _consolidate_once()
+        except Exception as e:
+            log_line(f"dream hata: {e}")
+        _t.sleep(interval_s)
 
 # ---------------------------- ADB araci (telefona erisim) ----------------------------
 
@@ -2096,6 +2171,12 @@ def cmd_serve(args):
         curiosity_s = 600
     if curiosity_s > 0:
         threading.Thread(target=_curiosity_worker, args=(curiosity_s,), daemon=True).start()
+    try:
+        dream_s = int(os.environ.get("THEMACHINE_DREAM_S", "900"))
+    except Exception:
+        dream_s = 900
+    if dream_s > 0:
+        threading.Thread(target=_dream_worker, args=(dream_s,), daemon=True).start()
     log_line(f"startup v={VERSION} pid={os.getpid()} port={args.port} admin={is_admin()}")
     srv = ThreadingHTTPServer(("127.0.0.1", int(args.port)), NodeHandler)
     print(f"MACHINE NODE API http://127.0.0.1:{args.port} adresinde dinliyor (Ctrl+C ile durdur)")

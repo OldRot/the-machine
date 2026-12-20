@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS memories(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   t TEXT NOT NULL, kind TEXT NOT NULL, source TEXT NOT NULL, text TEXT NOT NULL,
   trust REAL NOT NULL DEFAULT 0.7, salience REAL NOT NULL DEFAULT 0.5,
-  uses INTEGER NOT NULL DEFAULT 0, last_used TEXT,
+  uses INTEGER NOT NULL DEFAULT 0, last_used TEXT, consolidated INTEGER NOT NULL DEFAULT 0,
   valid INTEGER NOT NULL DEFAULT 1, embedding BLOB,
   hash TEXT NOT NULL, prev_hash TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS entities(
@@ -79,7 +79,7 @@ def _row(r, keys):
 
 
 _MEM_KEYS = ("id", "t", "kind", "source", "text", "trust", "salience", "uses",
-             "last_used", "valid")
+             "last_used", "consolidated", "valid")
 
 
 class MemoryStore:
@@ -90,6 +90,9 @@ class MemoryStore:
             con = self._connect()
             try:
                 con.executescript(_SCHEMA)
+                cols = [r[1] for r in con.execute("PRAGMA table_info(memories)")]
+                if "consolidated" not in cols:  # eski DB'lere göç
+                    con.execute("ALTER TABLE memories ADD COLUMN consolidated INTEGER NOT NULL DEFAULT 0")
                 con.commit()
             finally:
                 con.close()
@@ -196,7 +199,7 @@ class MemoryStore:
                 try:
                     rows = con.execute(
                         "SELECT m.id,m.t,m.kind,m.source,m.text,m.trust,m.salience,m.uses,"
-                        "m.last_used,m.valid, bm25(memories_fts) AS rnk "
+                        "m.last_used,m.consolidated,m.valid, bm25(memories_fts) AS rnk "
                         "FROM memories_fts JOIN memories m ON m.id=memories_fts.rowid "
                         "WHERE memories_fts MATCH ? AND m.valid=1 ORDER BY rnk ASC LIMIT ?",
                         (q, int(limit) * 3)).fetchall()
@@ -294,6 +297,81 @@ class MemoryStore:
                                    str(role), str(text)))
                 con.commit()
                 return cur.lastrowid
+            finally:
+                con.close()
+
+    # ---------------- özetleme (Faz B) ----------------
+    def unconsolidated(self, limit=20):
+        """Henüz özetlenmemiş en eski ham kayıtlar (summary kayıtları hariç)."""
+        con = self._connect()
+        try:
+            rows = con.execute(
+                f"SELECT {','.join(_MEM_KEYS)} FROM memories WHERE valid=1 "
+                "AND consolidated=0 AND kind!='summary' ORDER BY id ASC LIMIT ?",
+                (int(limit),)).fetchall()
+            return [_row(r, _MEM_KEYS) for r in rows]
+        finally:
+            con.close()
+
+    def mark_consolidated(self, ids):
+        if not ids:
+            return
+        with _LOCK:
+            con = self._connect()
+            try:
+                con.executemany("UPDATE memories SET consolidated=1 WHERE id=?",
+                                [(int(i),) for i in ids])
+                con.commit()
+            finally:
+                con.close()
+
+    def recent_by_kind(self, kind, n=3):
+        con = self._connect()
+        try:
+            rows = con.execute(
+                f"SELECT {','.join(_MEM_KEYS)} FROM memories WHERE valid=1 AND kind=? "
+                "ORDER BY id DESC LIMIT ?", (str(kind), int(n))).fetchall()
+            return [_row(r, _MEM_KEYS) for r in reversed(rows)]
+        finally:
+            con.close()
+
+    def messages_unsummarized(self, keep_last=8, limit=40):
+        """Özetlenmemiş ve canlı bağlamın (son keep_last mesaj) dışında kalan mesajlar."""
+        con = self._connect()
+        try:
+            row = con.execute("SELECT v FROM meta WHERE k='summarized_msg_id'").fetchone()
+            done = int(row[0]) if row else 0
+            thr = con.execute("SELECT id FROM messages ORDER BY id DESC LIMIT 1 OFFSET ?",
+                              (max(0, int(keep_last) - 1),)).fetchone()
+            if thr is None:
+                return []
+            rows = con.execute(
+                "SELECT id,session_id,t,role,text FROM messages "
+                "WHERE id>? AND id<? ORDER BY id ASC LIMIT ?",
+                (done, thr[0], int(limit))).fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            con.close()
+
+    def mark_messages_summarized(self, upto_id):
+        with _LOCK:
+            con = self._connect()
+            try:
+                con.execute("INSERT INTO meta(k,v) VALUES('summarized_msg_id',?) "
+                            "ON CONFLICT(k) DO UPDATE SET v=excluded.v", (str(int(upto_id)),))
+                con.commit()
+            finally:
+                con.close()
+
+    def set_session_summary(self, session_id, summary):
+        if session_id is None or not summary:
+            return
+        with _LOCK:
+            con = self._connect()
+            try:
+                con.execute("UPDATE sessions SET summary=COALESCE(summary||char(10),'')||? WHERE id=?",
+                            (str(summary), int(session_id)))
+                con.commit()
             finally:
                 con.close()
 

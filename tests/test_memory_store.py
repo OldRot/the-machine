@@ -56,6 +56,32 @@ class TestMemoryStore(unittest.TestCase):
         self.assertIsNotNone(self.store.entity_add("telefon"))
         self.assertTrue(self.store.entity_link("telefon", "bagli", "adb"))
 
+    def test_consolidated_flags(self):
+        a = self.store.add("world", "t", "birinci ham")
+        self.store.add("world", "t", "ikinci ham")
+        self.store.add("summary", "dream-loop", "ozet satiri")
+        pending = self.store.unconsolidated(10)
+        self.assertEqual([r["text"] for r in pending], ["birinci ham", "ikinci ham"])
+        self.store.mark_consolidated([a["id"]])
+        self.assertEqual(len(self.store.unconsolidated(10)), 1)
+        self.assertEqual(self.store.recent_by_kind("summary", 3)[0]["text"], "ozet satiri")
+
+    def test_messages_unsummarized_window(self):
+        sid = self.store.start_session()
+        for i in range(10):
+            self.store.add_message(sid, "user", f"m{i}")
+        old = self.store.messages_unsummarized(keep_last=8, limit=40)
+        self.assertEqual(len(old), 2)  # son 8 canlı bağlamda kalır
+        self.store.mark_messages_summarized(old[-1]["id"])
+        self.assertEqual(self.store.messages_unsummarized(keep_last=8), [])
+        self.store.set_session_summary(sid, "ozet metni")
+        con = self.store._connect()
+        try:
+            r = con.execute("SELECT summary FROM sessions WHERE id=?", (sid,)).fetchone()
+            self.assertEqual(r[0], "ozet metni")
+        finally:
+            con.close()
+
     def test_messages_persist(self):
         sid = self.store.start_session()
         self.store.add_message(sid, "user", "merhaba")

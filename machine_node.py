@@ -2099,6 +2099,23 @@ def _log_cooldown(goal):
     except Exception:
         pass
 
+# ---------------- sahte ilerleme koruması ----------------
+# Zayıf yargıç modeli başarısız komuta puan verebiliyor ("cmdlet tanınmıyor" -> +%50).
+# Kesin başarısızlık işaretleri varsa delta kırpılır, done engellenir: hayal ilerlemesi sayılmaz.
+_FAIL_MARKERS = (
+    "is not recognized as the name of a cmdlet",   # PowerShell: olmayan cmdlet
+    "not recognized as an internal or external command",  # cmd.exe
+    "traceback (most recent call last)",           # Python çökmesi
+    "commandnotfoundexception",
+    "cannot find path",
+    "itemnotfoundexception",
+)
+
+def _objective_failure(out):
+    """Çıktı kesin başarısızlık içeriyor mu? (küçük harf, ilk 2000 karakter)"""
+    o = str(out or "")[:2000].lower()
+    return any(m in o for m in _FAIL_MARKERS)
+
 def _cognitive_once():
     """Hedef sürücülü tur: hedef seç -> tek somut adım at -> sonucu ölç -> hedefi güncelle."""
     st = _mem_store()
@@ -2202,11 +2219,16 @@ def _cognitive_once():
             delta = max(-20, min(60, int(judge.get("progress_delta", 10 if out else 0))))
         except Exception:
             delta = 10 if out else 0
+        fail_obj = _objective_failure(out)
+        if fail_obj and delta > 0:
+            delta = 0  # yargıç başarısız komuta puan verdi: kırp (sahte ilerleme koruması)
         prev_progress = progress
         progress = max(0, min(100, progress + delta))
         attempts += 1
         last_summary = str(judge.get("summary") or out[:200] or "adım atıldı").strip()[:300]
-        done = bool(judge.get("done")) or progress >= 100
+        if fail_obj:
+            last_summary = (last_summary + " [nesnel: komut başarısız]")[:300]
+        done = (bool(judge.get("done")) and not fail_obj) or progress >= 100
         status = "completed" if done else ("blocked" if attempts >= 5 and progress <= 0 else None)
         priority = None
         if not done and attempts >= 3 and progress <= prev_progress:

@@ -165,6 +165,29 @@ class TestStallCooldown(unittest.TestCase):
         st.update_goal(g["id"], cooldown_until=past)
         self.assertIn(g["id"], [x["id"] for x in st.active_goals(5)])  # vadesi gecti: geri döner
 
+    def test_objective_failure_markers(self):
+        self.assertTrue(node._objective_failure(
+            "New-NetUDPListener : The term 'New-NetUDPListener' is not recognized as the name of a cmdlet"))
+        self.assertTrue(node._objective_failure("Traceback (most recent call last):\n  File \"x\", line 1"))
+        self.assertFalse(node._objective_failure("265"))
+        self.assertFalse(node._objective_failure(""))
+        self.assertFalse(node._objective_failure(None))
+
+    def test_failed_command_progress_clamped_and_not_done(self):
+        st = node._mem_store()
+        g = st.add_goal("halusine cmdlet hedefi", priority=8)
+        cand = '{"action_type": "host_cmd", "action": "New-NetUDPListener -LocalPort 1", "expected": "x"}'
+        judge = '{"summary": "dinleyici kuruldu", "progress_delta": 50, "done": true}'
+        err = (1, "New-NetUDPListener : The term 'New-NetUDPListener' is not recognized as the name of a cmdlet")
+        with mock.patch.object(node, "llm_generate", side_effect=[cand, judge]), \
+                mock.patch.object(node, "_host_run", return_value=err):
+            node._cognitive_once()
+        after = st.get_goal(g["id"])
+        self.assertEqual(after["progress"], 0)              # sahte ilerleme kırpıldı
+        self.assertNotEqual(after["status"], "completed")   # basarisiz komut tamamlanmayi saglayamaz
+        self.assertEqual(after["stalls"], 1)                # stall sayaci isledi
+        self.assertIn("nesnel", after["last_outcome"])      # oznel not ozete dustu
+
 
 if __name__ == "__main__":
     unittest.main()

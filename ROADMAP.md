@@ -1,6 +1,6 @@
 # THE MACHINE - Yol Haritası (güncel)
 
-> Local, Person of Interest-inspired observation node for your own computer.
+> Local, autonomous AI node for your own computer: observes, remembers, reasons and improves itself - measured, localhost-only.
 > İlkeler: gerçek ölçüm (simülasyon yok) · localhost-only · her faz kanıtla kapanır.
 
 ## Mevcut durum (v0.4.0)

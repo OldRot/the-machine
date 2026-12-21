@@ -1,26 +1,32 @@
-# THE MACHINE - Local Node
+# THE MACHINE - Local Autonomous Node
 
-> *"You're being watched."* - a local, Person of Interest-inspired surveillance terminal for your own computer. Everything runs on your machine: no cloud, no account, no telemetry out.
+> A local, autonomous AI node for your own computer. Everything runs on your machine: no cloud, no account, no telemetry out.
+> *Kendi bilgisayarınız için yerel, otonom bir yapay zekâ düğümü. Her şey makinenizde çalışır: bulut yok, hesap yok, dışarıya telemetri yok.*
 
-THE MACHINE watches what a desktop machine can legitimately see about **itself**: running processes, listening ports, live connections - scored for anomalies - and speaks its findings through a local TTS voice.
+THE MACHINE observes what a desktop computer can legitimately see about **itself** - running processes, listening ports, live connections, CPU/RAM/disk - keeps a persistent memory of it, and acts on its own goals in a cognitive loop: curiosity, beliefs, predictions, skills and hypotheses. It improves itself only when a measured test proves the change, and it chats through a local LLM (Ollama).
 
-## Current status (v0.4.0)
+## Current status (development)
 
 - **Live system telemetry** (`machine_node.py`) - process tree/owners, listening ports, connections, CPU/RAM/disk/uptime, anomaly scoring, SQLite history.
-- **Control surface** - localhost API: `/api/health`, `/api/state`, `/api/action` (suspend/resume/terminate/kill/priority), `/api/audit`, `/api/rules`, `/api/processes`, `/api/log`, `/api/autostart`, `/api/elevate`, `/api/admin_status`, `/api/speak`, `/api/chat`.
-- **Voice in/out** - `machine_voice.py --chat`: mikrofon → whisper (yerel `small`) → Ollama sohbet → Caramel-2 TTS (İngilizce ses). `/api/chat` metin sohbeti sunar.
-- **Relevance v2** - rule schema (time range, event kind/prefix/regex, min_count/window_s, class/action).
-- **K0 ETW (admin-only, best-effort)** - Kernel-Process ETW session parser/restart/backoff; events drain into main event stream. When not elevated, node stays usable and reports reason.
-- **K1 kernel sensor (test sürücüsü)** - `k1/` KMDF sürücüsü (process/thread/image notify -> ring buffer -> IOCTL) + `k1_client.py` (ctypes ABI) + node/uygulama içinde `_k1_worker`. Derlenir (`k1/build.ps1`); yükleme test-signing gerektirir.
+- **Persistent memory** - SQLite + FTS5 with hybrid retrieval (BM25 + salience + recency), vector recall and an entity graph; conversations survive restarts.
+- **Dream / summarization cycle** - older conversations and raw memories are consolidated into summaries; nothing is deleted.
+- **Goal-driven cognitive loop** - goals are selected, worked one step at a time, and scored; important findings spawn new goals (with dedup and budgets).
+- **Measured self-improvement** - personality and code proposals are only applied if a sandboxed test and a live measurement pass; otherwise they roll back.
+- **Metacognition** - thought log, calibration self-audit, prediction stats and beliefs about the world, itself and the user.
+- **Local-only chat** - Ollama (`llama3.1`, override with `THEMACHINE_CHAT_MODEL`); no cloud backend, no API keys.
+- **Control surface** - localhost API: `/api/health`, `/api/state`, `/api/action`, `/api/audit`, `/api/rules`, `/api/processes`, `/api/log`, `/api/adb`, `/api/changes`, `/api/self-improve`, `/api/chat` and more.
+- **K0 ETW (admin-only, best-effort)** - kernel-process ETW session with restart/backoff; events drain into the main event stream.
+- **K1 kernel sensor (test driver)** - `k1/` KMDF driver (process/thread/image notify -> ring buffer -> IOCTL) + `k1_client.py` + `_k1_worker`.
+- **Service mode** - runs as a Windows service (`--service`, `--install-service`), with the web console/API on localhost.
 - **Persistent local data** - `%LOCALAPPDATA%\TheMachine\data` (DB/log/runtime data).
 
 ## Architecture
 
 ```
 system -> telemetry worker (psutil) -> /api/state + /api/health + SQLite
-rules -> rule_* events -> console log
-text -> /api/speak -> TTS worker (Caramel-2) -> audio
 ETW/K1 -> kernel event stream -> same event pipeline
+memory_store (SQLite+FTS5+vectors+graph) -> dream/summary -> cognitive loop (goals, beliefs, predictions, skills)
+local LLM (Ollama) -> chat + self-improvement proposals (measured before apply, rollback on failure)
 desktop shell (machine_app.py / pywebview) -> frontend console
 ```
 
@@ -59,20 +65,12 @@ pyinstaller --noconfirm --clean --onedir --windowed --name TheMachine ^
 
 After build copy `rules.json` into `dist\TheMachine\` if needed. Runtime data is stored under `%LOCALAPPDATA%\TheMachine\data`.
 
-## Sohbet arka ucu (yalnızca yerel)
-
-Sohbet **yalnızca yerel Ollama** kullanır (`llama3.1`, `THEMACHINE_CHAT_MODEL`
-ile değiştirilebilir). Bulut arka ucu ve anahtarlar kaldırılmıştır; sistem
-dışarıya hiçbir sohbet isteği göndermez.
-
 ## Privacy & security notes
 
 - Localhost only (`127.0.0.1`). No cloud telemetry.
-- No camera or microphone capture; TTS only plays audio out.
-- ETW kernel session requires elevated/admin run; without admin the app still runs in user-mode telemetry.
 - Process actions are dangerous by nature: protected/system/self-process guards exist, but use with care.
+- ETW kernel session requires elevated/admin run; without admin the app still runs in user-mode telemetry.
 
 ## Roadmap
 
 See `ROADMAP.md` for phase status and next steps.
-
